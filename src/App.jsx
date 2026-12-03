@@ -401,6 +401,55 @@ function calcHcAplicado(jugadores, hcPercent, nHoles = 18) {
   return Math.max(0, Math.floor(x + 0.5 + 1e-9)) + 0;
 }
 
+// ─── BEST BALL ─────────────────────────────────────
+// En Best Ball cada jugador anota su propio score por hoyo (unidad.scoresJugadores[jugadorId][hoyo]).
+// El score de la pareja en cada hoyo es el MEJOR NETO: el menor (score − golpes que recibe en ese hoyo).
+// Los golpes de cada jugador = su HC × % del torneo, repartidos en los hoyos según el índice de hoyos
+// (torneo.indiceHoyos; 1 = el más difícil). Se calcula al leer el torneo: así `scores` de la unidad ya trae
+// el mejor neto por hoyo y toda la app (posiciones, tarjeta, TV, historial) funciona sin cambios.
+const esBestBall = (t) => t?.formato === "bestball";
+function indiceHoyosEfectivo(t) {
+  const n = t.pares.length;
+  const ix = t.indiceHoyos;
+  const ok = Array.isArray(ix) && ix.length === n && ix.every(v => Number.isFinite(Number(v)));
+  return Array.from({ length: n }, (_, i) => ok ? Number(ix[i]) : i + 1);
+}
+// Golpes por hoyo (arreglo de n) para un jugador con hc dado.
+function golpesBB(t, hc) {
+  const n = t.pares.length;
+  const factor = n === 9 ? 0.5 : 1;
+  const S = Math.max(0, Math.floor((Number(hc) || 0) * (Number(t.hcPercent) || 0) / 100 * factor + 0.5 + 1e-9));
+  const ix = indiceHoyosEfectivo(t);
+  const orden = ix.map((v, i) => ({ v, i })).sort((a, b) => a.v - b.v || a.i - b.i); // del más difícil al más fácil
+  const rango = new Array(n);
+  orden.forEach((o, r) => { rango[o.i] = r + 1; });
+  const base = Math.floor(S / n), resto = S % n;
+  return rango.map(r => base + (r <= resto ? 1 : 0));
+}
+function conBestBall(t) {
+  if (!t || t.formato !== "bestball" || !t.unidades || !Array.isArray(t.pares)) return t;
+  const n = t.pares.length;
+  const unidades = {};
+  Object.entries(t.unidades).forEach(([k, u]) => {
+    const sj = u.scoresJugadores || {};
+    const gs = (u.jugadores || []).map(j => ({ id: j.id, g: golpesBB(t, j.hc) }));
+    const scores = Array.from({ length: n }, (_, h) => {
+      let best = null;
+      gs.forEach(({ id, g }) => {
+        const v = sj[id] ? sj[id][h] : null;
+        if (v !== null && v !== undefined) { const net = v - g[h]; if (best === null || net < best) best = net; }
+      });
+      return best;
+    });
+    unidades[k] = { ...u, scores, hcAplicado: 0 };
+  });
+  return { ...t, unidades, _bb: true };
+}
+// Siguiente valor al tocar + o − (igual que el score normal: la primera vez arranca en par / par−1)
+function nuevoScoreBB(base, delta, par) {
+  return base === null || base === undefined ? Math.max(1, delta > 0 ? par : par - 1) : Math.max(1, base + delta);
+}
+
 // Construye la cadena de marcaje: cada unidad anota a la siguiente, en círculo
 function buildChain(ids) {
   const n = ids.length;
@@ -937,7 +986,7 @@ function TarjetaHoyoPorHoyo({ torneo, big, onCycleComplete, fill }) {
   const startIdx = big ? page*PAGE_SIZE : 0;
   const rows = big ? allRows.slice(startIdx, startIdx+PAGE_SIZE) : allRows;
   const pares = torneo.pares;
-  const sinHc = !(Number(torneo.hcPercent) > 0); // con HC 0% no hay columnas de HP ni vs Par −HP
+  const sinHc = !(Number(torneo.hcPercent) > 0) || !!torneo._bb; // con HC 0% (o Best Ball, que ya trae el neto por hoyo) no hay columnas de HP ni vs Par −HP
   const conVent = ventajasActivas(torneo); // columnas Total / Ventaja / Total ajustado / vs Par
   const fs = big ? 20 : 11;
   // Pantalla completa con la tarjeta sola: la tarjeta ocupa todo el alto disponible y las filas se
@@ -945,7 +994,7 @@ function TarjetaHoyoPorHoyo({ torneo, big, onCycleComplete, fill }) {
   const estirar = big && fill;
   return (
     <Card tv={big} style={big ? { padding:24, ...(estirar ? { minHeight:"calc(var(--tv-avail, 0px) - 12px)", display:"flex", flexDirection:"column", boxSizing:"border-box" } : {}) } : {}}>
-      <SLabel style={big ? { fontSize:16 } : {}}><ClipboardList size={14}/> Tarjeta hoyo por hoyo <span style={{ fontWeight:400, textTransform:"none", letterSpacing:0, display:"inline-flex", alignItems:"center", gap:3 }}>· <Star size={11}/> = hoyo de salida{big && totalPages>1 ? ` · Equipos ${startIdx+1}–${Math.min(startIdx+PAGE_SIZE, allRows.length)} de ${allRows.length}` : ""}</span></SLabel>
+      <SLabel style={big ? { fontSize:16 } : {}}><ClipboardList size={14}/> Tarjeta hoyo por hoyo {torneo._bb && <span style={{ fontWeight:700, textTransform:"none", letterSpacing:0, color:D.gold }}>· Best Ball (mejor neto)</span>} <span style={{ fontWeight:400, textTransform:"none", letterSpacing:0, display:"inline-flex", alignItems:"center", gap:3 }}>· <Star size={11}/> = hoyo de salida{big && totalPages>1 ? ` · Equipos ${startIdx+1}–${Math.min(startIdx+PAGE_SIZE, allRows.length)} de ${allRows.length}` : ""}</span></SLabel>
       <div key={page} className={big ? (phase==="leaving"?"h19-page-leave":"h19-page-rise") : undefined} style={{ overflowX:big?"hidden":"auto", ...(estirar ? { flex:"1 1 auto", display:"flex", flexDirection:"column" } : {}) }}>
         <table style={{ width:"100%", borderCollapse:"collapse", fontSize:fs, ...(big ? { tableLayout:"fixed" } : { minWidth:pares.length*32+90-(sinHc?40:0)+(conVent?40:0) }), ...(estirar ? { flex:"1 1 auto", height:"100%" } : {}) }}>
           {big && (
@@ -1431,7 +1480,7 @@ function SpectatorTorneoView({ torneoId, vistaInicial = "todo", onExit }) {
 
   useEffect(() => {
     const r = ref(db, `torneos/${torneoId}`);
-    const unsub = onValue(r, snap => { setTorneo(snap.exists() ? snap.val() : null); setLoading(false); });
+    const unsub = onValue(r, snap => { setTorneo(snap.exists() ? conBestBall(snap.val()) : null); setLoading(false); });
     return () => unsub();
   }, [torneoId]);
 
@@ -1671,9 +1720,46 @@ function BloqueUltimoHoyo({ torneoId, unidadObj, pares, pendingScore, holeOrder 
 
 // Último hoyo de una SALIDA con un solo código: "Terminar" marca a todos los jugadores del grupo,
 // y solo deja terminar si TODOS tienen score en TODOS los hoyos.
-function BloqueUltimoHoyoGrupo({ torneoId, unidades, pares, pendingScore, holeOrder }) {
+function FilasBestBall({ torneo, unidades, hole, par, pendingScore, onScore }) {
+  return (
+    <>
+      {unidades.map(u => (
+        <div key={u.id} style={{ borderTop:`1px solid ${D.border}`, padding:"8px 0 2px" }}>
+          <div style={{ display:"flex", alignItems:"baseline", justifyContent:"space-between", gap:8 }}>
+            <div style={{ fontSize:13, fontWeight:900, color:D.gold }}>{u.nombre}</div>
+            <div style={{ fontSize:11, fontWeight:700, color:D.textSub }}>Mejor neto: <b style={{ color:D.text }}>{u.scores?.[hole] ?? "—"}</b></div>
+          </div>
+          {(u.jugadores || []).map(j => {
+            const k = `${u.id}:${j.id}:${hole}`;
+            const raw = u.scoresJugadores?.[j.id]?.[hole];
+            const v = pendingScore[k] !== undefined ? pendingScore[k] : (raw === undefined ? null : raw);
+            const golpes = golpesBB(torneo, j.hc)[hole] || 0;
+            return (
+              <div key={j.id} style={{ display:"flex", alignItems:"center", gap:8, padding:"6px 0" }}>
+                <div style={{ flex:1, minWidth:0 }}>
+                  <div style={{ fontSize:14, fontWeight:700, overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" }}>{j.name}</div>
+                  <div style={{ fontSize:11, fontWeight:700 }}>
+                    <span style={{ color: v==null ? D.danger : D.success }}>{v==null ? "Sin anotar" : "✓ Guardado"}</span>
+                    {golpes > 0 && <span style={{ marginLeft:8, color:D.gold }}>{"●".repeat(Math.min(golpes,3))} recibe {golpes} golpe{golpes>1?"s":""}</span>}
+                  </div>
+                </div>
+                <button onClick={() => onScore(u.id, j.id, -1)} style={{ width:44,height:44,borderRadius:"50%",border:`1px solid ${D.border}`,background:D.surface,color:D.text,cursor:"pointer",fontSize:24,display:"flex",alignItems:"center",justifyContent:"center" }}>−</button>
+                <div key={`bb-${k}-${v}`} style={{ width:44, textAlign:"center", fontSize:30, fontFamily:FONT_DISPLAY, fontWeight:700 }}><CountUp value={v ?? 0} duration={280} /></div>
+                <button onClick={() => onScore(u.id, j.id, 1)} style={{ width:44,height:44,borderRadius:"50%",border:`1px solid ${D.gold}`,background:D.goldDim,color:D.gold,cursor:"pointer",fontSize:24,display:"flex",alignItems:"center",justifyContent:"center" }}>+</button>
+              </div>
+            );
+          })}
+        </div>
+      ))}
+    </>
+  );
+}
+
+function BloqueUltimoHoyoGrupo({ torneoId, unidades, pares, pendingScore, holeOrder, bestBall }) {
   const [faltan, setFaltan] = useState(null);
   const scoreDe = (u, h) => { const k = `${u.id}:${h}`; return pendingScore[k] !== undefined ? pendingScore[k] : u.scores?.[h]; };
+  // Best Ball: se revisa el score de CADA jugador en cada hoyo (no solo el mejor neto de la pareja)
+  const scoreJ = (u, j, h) => { const k = `${u.id}:${j.id}:${h}`; if (pendingScore[k] !== undefined) return pendingScore[k]; const v = u.scoresJugadores?.[j.id]?.[h]; return v === undefined ? null : v; };
   const todosTerminados = unidades.length > 0 && unidades.every(u => u.terminado);
   if (todosTerminados) {
     return (
@@ -1687,6 +1773,13 @@ function BloqueUltimoHoyoGrupo({ torneoId, unidades, pares, pendingScore, holeOr
   const terminar = () => {
     const pend = [];
     unidades.forEach(u => {
+      if (bestBall) {
+        (u.jugadores || []).forEach(j => {
+          const sinJ = holeOrder.filter(h => { const v = scoreJ(u, j, h); return v === null || v === undefined; }).map(h => h + 1);
+          if (sinJ.length) pend.push(`${j.name}: hoyo${sinJ.length>1?"s":""} ${sinJ.join(", ")}`);
+        });
+        return;
+      }
       const sin = holeOrder.filter(h => { const v = scoreDe(u, h); return v === null || v === undefined; }).map(h => h + 1);
       if (sin.length) pend.push(`${u.nombre}: hoyo${sin.length>1?"s":""} ${sin.join(", ")}`);
     });
@@ -1731,7 +1824,7 @@ function TeamPlayView({ codigo, onExit }) {
   useEffect(() => {
     if (!torneoId) return;
     const r = ref(db, `torneos/${torneoId}`);
-    const unsub = onValue(r, snap => { setTorneo(snap.exists() ? snap.val() : null); setLoading(false); });
+    const unsub = onValue(r, snap => { setTorneo(snap.exists() ? conBestBall(snap.val()) : null); setLoading(false); });
     return () => unsub();
   }, [torneoId]);
 
@@ -1784,6 +1877,18 @@ function TeamPlayView({ codigo, onExit }) {
     });
   };
 
+  // Best Ball: score de un jugador en el hoyo actual (se guarda en scoresJugadores)
+  const setScoreJugador = (uid, jid, delta) => {
+    setPendingScore(prev => {
+      const k = `${uid}:${jid}:${hole}`;
+      const raw = torneo.unidades[uid]?.scoresJugadores?.[jid]?.[hole];
+      const base = prev[k] !== undefined ? prev[k] : (raw === undefined ? null : raw);
+      const val = nuevoScoreBB(base, delta, par);
+      set(ref(db, `torneos/${torneoId}/unidades/${uid}/scoresJugadores/${jid}/${hole}`), val);
+      return { ...prev, [k]: val };
+    });
+  };
+
   const irAHoyo = (nuevaPos) => { setPosInOrder(nuevaPos); }; // saltar un hoyo NO guarda nada
   const cambiarTab = (k) => { setTab(k); };
 
@@ -1809,7 +1914,7 @@ function TeamPlayView({ codigo, onExit }) {
             <>
               <div style={{ fontSize:11, color:D.textSub, letterSpacing:1, textTransform:"uppercase" }}>Tu salida</div>
               <div style={{ fontSize:16, fontWeight:900, color:D.gold }}>{grupoUnidades.map(u => u.nombre).join(" · ")}</div>
-              <div style={{ fontSize:11, color:D.textSub, marginTop:2 }}>Hoyo de salida {miUnidad.hoyoSalida+1}{miUnidad.horaSalida ? ` · Tee time ${miUnidad.horaSalida}` : ""} · anotas el score de todos</div>
+              <div style={{ fontSize:11, color:D.textSub, marginTop:2 }}>Hoyo de salida {miUnidad.hoyoSalida+1}{miUnidad.horaSalida ? ` · Tee time ${miUnidad.horaSalida}` : ""} · anotas el score de todos{esBestBall(torneo) ? " (Best Ball)" : ""}</div>
             </>
           ) : (
             <>
@@ -1847,7 +1952,8 @@ function TeamPlayView({ codigo, onExit }) {
                 </div>
                 <div style={{ width:36, height:36 }} />
               </div>
-              {grupoUnidades.map((u, idx) => {
+              {esBestBall(torneo) && <FilasBestBall torneo={torneo} unidades={grupoUnidades} hole={hole} par={par} pendingScore={pendingScore} onScore={setScoreJugador} />}
+              {!esBestBall(torneo) && grupoUnidades.map((u, idx) => {
                 const v = scoreGrupoDe(u);
                 return (
                   <div key={u.id} style={{ display:"flex", alignItems:"center", gap:8, padding:"10px 0", borderTop:`1px solid ${D.border}` }}>
@@ -1862,7 +1968,7 @@ function TeamPlayView({ codigo, onExit }) {
                 );
               })}
               {posInOrder===pares.length-1
-                ? <BloqueUltimoHoyoGrupo torneoId={torneoId} unidades={grupoUnidades} pares={pares} pendingScore={pendingScore} holeOrder={holeOrder} />
+                ? <BloqueUltimoHoyoGrupo torneoId={torneoId} unidades={grupoUnidades} pares={pares} pendingScore={pendingScore} holeOrder={holeOrder} bestBall={esBestBall(torneo)} />
                 : <button onClick={() => irAHoyo(Math.min(pares.length-1,posInOrder+1))} style={{ width:"100%", marginTop:14, padding:"16px 12px", borderRadius:14, border:`2px solid ${D.gold}`, background:D.goldDim, color:D.gold, cursor:"pointer", fontSize:19, fontWeight:900, display:"flex", alignItems:"center", justifyContent:"center", gap:8 }}><>Siguiente hoyo <ChevronRight size={30} strokeWidth={3}/></></button>}
             </Card>
           )}
@@ -1959,7 +2065,7 @@ function ScoreRecordView({ torneoId, onExit, onCodigo }) {
 
   useEffect(() => {
     const r = ref(db, `torneos/${torneoId}`);
-    const unsub = onValue(r, snap => { setTorneo(snap.exists() ? snap.val() : null); setLoading(false); });
+    const unsub = onValue(r, snap => { setTorneo(snap.exists() ? conBestBall(snap.val()) : null); setLoading(false); });
     return () => unsub();
   }, [torneoId]);
 
@@ -2087,6 +2193,16 @@ function ScoreRecordView({ torneoId, onExit, onCodigo }) {
   const teeSt = teeStyle(tee);
   const campoNombre = CAMPOS[torneo.campo]?.nombre || torneo.campo;
 
+  const setScoreJugador = (uid, jid, delta) => {
+    setPendingScore(prev => {
+      const k = `${uid}:${jid}:${hole}`;
+      const raw = torneo.unidades[uid]?.scoresJugadores?.[jid]?.[hole];
+      const base = prev[k] !== undefined ? prev[k] : (raw === undefined ? null : raw);
+      const val = nuevoScoreBB(base, delta, par);
+      set(ref(db, `torneos/${torneoId}/unidades/${uid}/scoresJugadores/${jid}/${hole}`), val);
+      return { ...prev, [k]: val };
+    });
+  };
   const setScore = (delta) => {
     setPendingScore(prev => {
       const base = prev[hole] !== undefined ? prev[hole] : (unidad.scores?.[hole] ?? null);
@@ -2117,7 +2233,7 @@ function ScoreRecordView({ torneoId, onExit, onCodigo }) {
           <div style={{ fontSize:11, color:D.textSub, letterSpacing:1, textTransform:"uppercase" }}>Anotando para</div>
           <div style={{ fontSize:18, fontWeight:900, color:D.gold }}>{unidad.nombre}</div>
           {esEquipo && <div style={{ fontSize:11, color:D.textSub }}>{unidad.jugadores.map(j=>j.name).join(", ")}</div>}
-          <div style={{ fontSize:11, color:D.textSub, marginTop:2 }}>Hoyo de salida {unidad.hoyoSalida+1}{unidad.horaSalida ? ` · Tee time ${unidad.horaSalida}` : ""} · HC aplicado {unidad.hcAplicado}</div>
+          <div style={{ fontSize:11, color:D.textSub, marginTop:2 }}>Hoyo de salida {unidad.hoyoSalida+1}{unidad.horaSalida ? ` · Tee time ${unidad.horaSalida}` : ""}{esBestBall(torneo) ? " · Best Ball" : ` · HC aplicado ${unidad.hcAplicado}`}</div>
         </Card>
       </div>
 
@@ -2146,6 +2262,14 @@ function ScoreRecordView({ torneoId, onExit, onCodigo }) {
                 </div>
                 <div style={{ width:36, height:36 }} />
               </div>
+              {esBestBall(torneo) ? (
+                <>
+                  <FilasBestBall torneo={torneo} unidades={[unidad]} hole={hole} par={par} pendingScore={pendingScore} onScore={setScoreJugador} />
+                  {posInOrder===pares.length-1
+                    ? <BloqueUltimoHoyoGrupo torneoId={torneoId} unidades={[unidad]} pares={pares} pendingScore={pendingScore} holeOrder={holeOrder} bestBall />
+                    : <button onClick={() => irAHoyo(Math.min(pares.length-1,posInOrder+1))} style={{ width:"100%", marginTop:14, padding:"16px 12px", borderRadius:14, border:`2px solid ${D.gold}`, background:D.goldDim, color:D.gold, cursor:"pointer", fontSize:19, fontWeight:900, display:"flex", alignItems:"center", justifyContent:"center", gap:8 }}>Siguiente hoyo <ChevronRight size={30} strokeWidth={3}/></button>}
+                </>
+              ) : (<>
               <div style={{ display:"flex", alignItems:"center", justifyContent:"center", gap:20 }}>
                 <button onClick={() => setScore(-1)} style={{ width:52,height:52,borderRadius:"50%",border:`1px solid ${D.border}`,background:D.surface,color:D.text,cursor:"pointer",fontSize:28,display:"flex",alignItems:"center",justifyContent:"center" }}>−</button>
                 <div key={`miScore-${hole}-${miScore}`} style={{ width:60, textAlign:"center", fontSize:38, fontFamily:FONT_DISPLAY, fontWeight:700 }}><CountUp value={miScore ?? 0} duration={280} /></div>
@@ -2153,6 +2277,7 @@ function ScoreRecordView({ torneoId, onExit, onCodigo }) {
               </div>
               <div style={{ textAlign:"center", fontSize:13, fontWeight:700, marginTop:12, color:miScore==null?D.danger:D.success }}>{miScore==null ? "Sin anotar — toca + o − para registrar el score" : "✓ Score guardado"}</div>
               {posInOrder===pares.length-1 ? <BloqueUltimoHoyo torneoId={torneoId} unidadObj={unidad} pares={pares} pendingScore={pendingScore} holeOrder={holeOrder} /> : <button onClick={() => irAHoyo(Math.min(pares.length-1,posInOrder+1))} style={{ width:"100%", marginTop:14, padding:"16px 12px", borderRadius:14, border:`2px solid ${D.gold}`, background:D.goldDim, color:D.gold, cursor:"pointer", fontSize:19, fontWeight:900, display:"flex", alignItems:"center", justifyContent:"center", gap:8, opacity:posInOrder===pares.length-1?0.35:1 }}><>Siguiente hoyo <ChevronRight size={30} strokeWidth={3}/></></button>}
+              </>)}
             </Card>
           )}
           {tab === "pos" && (
@@ -2187,7 +2312,7 @@ function OyesRecordView({ torneoId, onExit, admin = false }) {
 
   useEffect(() => {
     const r = ref(db, `torneos/${torneoId}`);
-    const unsub = onValue(r, snap => { setTorneo(snap.exists() ? snap.val() : null); setLoading(false); });
+    const unsub = onValue(r, snap => { setTorneo(snap.exists() ? conBestBall(snap.val()) : null); setLoading(false); });
     return () => unsub();
   }, [torneoId]);
 
@@ -2495,6 +2620,7 @@ function AdminTorneoApp({ onExit }) {
   const [hcPercent, setHcPercent] = useState(80);
 
   // Constructor de unidades
+  const [formato, setFormato] = useState("normal"); // formato de juego al crear el torneo (normal | bestball)
   const [selJugadores, setSelJugadores] = useState(new Set());
   const [busqJug, setBusqJug] = useState(""); // búsqueda en la lista de jugadores disponibles
   const [nombreEquipo, setNombreEquipo] = useState("");
@@ -2620,7 +2746,7 @@ function AdminTorneoApp({ onExit }) {
   useEffect(() => {
     if (!torneoId) return;
     const r = ref(db, `torneos/${torneoId}`);
-    const unsub = onValue(r, snap => setTorneo(snap.exists() ? snap.val() : null));
+    const unsub = onValue(r, snap => setTorneo(snap.exists() ? conBestBall(snap.val()) : null));
     return () => unsub();
   }, [torneoId]);
 
@@ -2683,6 +2809,7 @@ function AdminTorneoApp({ onExit }) {
     const nuevo = {
       nombre: nombreTorneo.trim() || `Torneo ${new Date().toLocaleDateString('es-MX')}`,
       campo, nHoles, pares, modalidad, hcPercent: hcPercentFinal,
+      ...(MODALIDADES[modalidad].size > 1 && formato === "bestball" ? { formato: "bestball" } : {}),
       status: "armado", createdAt: Date.now(), updatedAt: Date.now(),
       unidades: {},
       logos: { campo:null, torneo:null, patrocinadores:[] },
@@ -2892,7 +3019,7 @@ function AdminTorneoApp({ onExit }) {
 
   const crearGrupo = () => {
     if (!torneo || selUnidades.length < 2) return;
-    if (codigoSalida) {
+    if (codigoSalida || esBestBall(torneo)) {
       // Un solo código para toda la salida: un jugador anota a todos (sin cadena de marcaje)
       const grupoIdS = `G${Date.now()}`;
       const usadosS = new Set(codigosUsados);
@@ -3182,6 +3309,7 @@ function AdminTorneoApp({ onExit }) {
       pares: torneo.pares,
       ganador: rows[0]?.nombre || "—", netoGanador: rows[0]?.neto ?? null,
       ventajasManuales: ventajasActivas(torneo),
+      ...(esBestBall(torneo) ? { formato: "bestball" } : {}),
       ...(torneo.oyes ? { oyes: torneo.oyes } : {}),
       ...(torneo.oyesEntradas ? { oyesEntradas: torneo.oyesEntradas } : {}),
       unidades: rows.map(u => ({ id:u.id, nombre:u.nombre, jugadores:u.jugadores, hcAplicado:u.hcAplicado, neto:u.neto, brutoReal:u.brutoReal, ventaja:u.ventaja || 0, medioGolpe:!!u.medioGolpe, scores:u.scores })),
@@ -3421,6 +3549,16 @@ function AdminTorneoApp({ onExit }) {
             ))}
           </div>
         </Card>
+        {MODALIDADES[modalidad].size > 1 && (
+          <Card>
+            <SLabel>Formato de juego</SLabel>
+            <div style={{ display:"flex", gap:8 }}>
+              <button onClick={() => setFormato("normal")} style={tog(formato!=="bestball")}>Normal (un score por equipo)</button>
+              <button onClick={() => setFormato("bestball")} style={tog(formato==="bestball")}>Best Ball</button>
+            </div>
+            {formato==="bestball" && <div style={{ fontSize:11, color:D.textSub, marginTop:8 }}>Cada jugador anota su score; el equipo cuenta el mejor neto de cada hoyo. El HC se reparte por hoyo según el índice de hoyos del campo (lo capturas en la pantalla de Unidades). Los grupos de salida usan un solo código.</div>}
+          </Card>
+        )}
         <Card>
           <SLabel>% de Handicap aplicado</SLabel>
           <div style={{ display:"flex", alignItems:"center", gap:10 }}>
@@ -3513,6 +3651,41 @@ function AdminTorneoApp({ onExit }) {
             })()}
             <div style={{ fontSize:10, color:D.textDim, marginTop:6 }}>Se puede cambiar en cualquier momento. El HC aplicado se recalcula solo: a 9 hoyos es el 50% (HC 10 → 5). Al pasar de 18 a 9 se pide confirmación si hay scores o grupos que se verían afectados.</div>
           </Card>
+          {tamañoModalidad > 1 && (
+            <Card>
+              <SLabel>Formato de juego</SLabel>
+              <div style={{ display:"flex", gap:8 }}>
+                <button onClick={() => set(ref(db, `torneos/${torneoId}/formato`), null)} style={tog(!esBestBall(torneo))}>Normal</button>
+                <button onClick={() => set(ref(db, `torneos/${torneoId}/formato`), "bestball")} style={tog(esBestBall(torneo))}>Best Ball</button>
+              </div>
+              {esBestBall(torneo) && (() => {
+                const n = torneo.pares.length;
+                const ix = indiceHoyosEfectivo(torneo);
+                const dup = new Set(ix.filter((v, i) => ix.indexOf(v) !== i));
+                const guardarIx = (i, txt) => {
+                  const v = Math.max(1, Math.min(n, parseInt(txt, 10) || 0));
+                  const nuevo = ix.slice(); nuevo[i] = txt === "" ? "" : v;
+                  set(ref(db, `torneos/${torneoId}/indiceHoyos`), nuevo.map((x, k) => x === "" ? k + 1 : x));
+                };
+                return (
+                  <>
+                    <div style={{ fontSize:11, color:D.textSub, margin:"10px 0 6px" }}>Índice de hoyos (handicap del hoyo, 1 = el más difícil): es el número de la tarjeta del campo. Define en qué hoyos recibe golpes cada jugador. Sin capturarlo se reparte en orden 1 a {n}.</div>
+                    <div style={{ display:"grid", gridTemplateColumns:"repeat(6, 1fr)", gap:6 }}>
+                      {ix.map((v, i) => (
+                        <div key={i} style={{ textAlign:"center" }}>
+                          <div style={{ fontSize:9, color:D.textSub }}>H{i+1}</div>
+                          <input type="number" inputMode="numeric" min={1} max={n} value={v} onChange={e => guardarIx(i, e.target.value)}
+                            style={{ width:"100%", padding:"6px 2px", textAlign:"center", fontSize:14, fontWeight:700, border:`1px solid ${dup.has(v)?D.danger:D.border}`, borderRadius:8, background:D.surface, color:dup.has(v)?D.danger:D.text, boxSizing:"border-box" }} />
+                        </div>
+                      ))}
+                    </div>
+                    {dup.size > 0 && <div style={{ fontSize:11, color:D.danger, marginTop:6 }}>Hay índices repetidos ({[...dup].join(", ")}). Cada hoyo debe tener un número distinto del 1 al {n}.</div>}
+                    <button onClick={() => set(ref(db, `torneos/${torneoId}/indiceHoyos`), null)} style={{ marginTop:8, padding:"6px 12px", border:`1px solid ${D.border}`, borderRadius:8, background:"transparent", color:D.textSub, fontSize:11, cursor:"pointer" }}>Restablecer (orden 1 a {n})</button>
+                  </>
+                );
+              })()}
+            </Card>
+          )}
           <Card>
             <SLabel>% de HC del torneo</SLabel>
             <div style={{ display:"flex", alignItems:"center", gap:8 }}>
@@ -3744,8 +3917,8 @@ function AdminTorneoApp({ onExit }) {
                 <button onClick={() => setGrupoMax(m => Math.min(16, m+1))} style={{ width:26, height:26, borderRadius:"50%", border:`1px solid ${D.border}`, background:D.surface, color:D.text, fontWeight:900, cursor:"pointer" }}>+</button>
                 <span style={{ fontSize:11, color:D.textDim }}>(en modalidad individual pueden salir más de 4 de un mismo hoyo)</span>
               </div>
-              <div onClick={() => setCodigoSalida(v => !v)} style={{ display:"flex", alignItems:"center", gap:10, marginBottom:10, padding:"8px 10px", border:`1px solid ${codigoSalida?D.gold:D.border}`, borderRadius:10, background:codigoSalida?D.goldDim:"transparent", cursor:"pointer" }}>
-                <div style={{ width:22,height:22,borderRadius:6,border:`2px solid ${codigoSalida?D.gold:D.border}`,background:codigoSalida?D.gold:"transparent",color:"#fff",display:"flex",alignItems:"center",justifyContent:"center" }}>{codigoSalida && <Check size={14} strokeWidth={3}/>}</div>
+              <div onClick={() => { if (!esBestBall(torneo)) setCodigoSalida(v => !v); }} style={{ display:"flex", alignItems:"center", gap:10, marginBottom:10, padding:"8px 10px", border:`1px solid ${(codigoSalida||esBestBall(torneo))?D.gold:D.border}`, borderRadius:10, background:(codigoSalida||esBestBall(torneo))?D.goldDim:"transparent", cursor:"pointer" }}>
+                <div style={{ width:22,height:22,borderRadius:6,border:`2px solid ${(codigoSalida||esBestBall(torneo))?D.gold:D.border}`,background:(codigoSalida||esBestBall(torneo))?D.gold:"transparent",color:"#fff",display:"flex",alignItems:"center",justifyContent:"center" }}>{(codigoSalida||esBestBall(torneo)) && <Check size={14} strokeWidth={3}/>}</div>
                 <div style={{ flex:1 }}>
                   <div style={{ fontSize:13, fontWeight:700 }}>Un solo código para toda la salida</div>
                   <div style={{ fontSize:11, color:D.textSub }}>Un jugador del grupo anota el score de todos. Sin cadena de marcaje.</div>
