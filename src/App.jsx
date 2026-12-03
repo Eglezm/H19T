@@ -35,7 +35,8 @@ const storage = getStorage(firebaseApp);
 const ADMIN_PIN = "1919";
 
 const CAMPOS = {
-  huerta:    { nombre: "Club de Golf La Huerta",         pares: [4,3,3,3,3,4,3,3,3,4,3,3,3,3,4,3,3,3], nueveHoyos: true },
+  // indice = índice de hoyos (fila "Ventaja" de la tarjeta; 1 = el más difícil). Se usa en Best Ball.
+  huerta:    { nombre: "Club de Golf La Huerta",         pares: [4,3,3,3,3,4,3,3,3,4,3,3,3,3,4,3,3,3], nueveHoyos: true, indice: [4,16,6,18,12,2,10,14,8,3,15,5,17,11,1,9,13,7] },
   lavista:   { nombre: "La Vista Country Club",          pares: [4,3,4,5,4,4,3,4,5,5,4,3,4,4,5,4,3,4] },
   campestre: { nombre: "Club Campestre de Puebla",       pares: [4,3,5,4,4,4,4,3,5,4,4,5,3,4,5,4,3,4] },
   soltepec:  { nombre: "Club de Golf Hacienda Soltepec", pares: [4,4,5,3,5,3,4,4,3,4,4,5,3,5,3,4,4,3] },
@@ -410,9 +411,11 @@ function calcHcAplicado(jugadores, hcPercent, nHoles = 18) {
 const esBestBall = (t) => t?.formato === "bestball";
 function indiceHoyosEfectivo(t) {
   const n = t.pares.length;
-  const ix = t.indiceHoyos;
-  const ok = Array.isArray(ix) && ix.length === n && ix.every(v => Number.isFinite(Number(v)));
-  return Array.from({ length: n }, (_, i) => ok ? Number(ix[i]) : i + 1);
+  const valido = (ix) => Array.isArray(ix) && ix.length === n && ix.every(v => Number.isFinite(Number(v)));
+  // 1) el que capturó el administrador en este torneo, 2) el índice del campo (si lo tenemos), 3) orden 1..n
+  const delCampo = CAMPOS[t.campo]?.indice ? CAMPOS[t.campo].indice.slice(0, n) : null;
+  const ix = valido(t.indiceHoyos) ? t.indiceHoyos : (valido(delCampo) ? delCampo : null);
+  return Array.from({ length: n }, (_, i) => ix ? Number(ix[i]) : i + 1);
 }
 // Golpes por hoyo (arreglo de n) para un jugador con hc dado.
 function golpesBB(t, hc) {
@@ -973,6 +976,90 @@ function TablaPosiciones({ torneo, highlightId, big, onCycleComplete }) {
           ))}
         </div>
       )}
+    </Card>
+  );
+}
+
+// Consulta de Best Ball: por pareja, el score real de cada jugador, los golpes que recibe y el neto,
+// marcando cuál contó en cada hoyo. Sirve para cualquier aclaración.
+function TarjetaBestBall({ torneo }) {
+  const [abierta, setAbierta] = useState(null);
+  if (!torneo || !torneo._bb) return null;
+  const pares = torneo.pares;
+  const filas = leaderboard(torneo);
+  const celda = { textAlign:"center", padding:"4px 3px", minWidth:30, fontSize:12 };
+  return (
+    <Card>
+      <SLabel><ClipboardList size={14}/> Best Ball · detalle por jugador</SLabel>
+      <div style={{ fontSize:11, color:D.textSub, marginBottom:8 }}>Toca una pareja para ver el score real de cada jugador. El número chico dorado es el neto (score − golpes recibidos); el fondo dorado marca el que contó para la pareja en ese hoyo.</div>
+      {filas.map((row, idx) => {
+        const u = torneo.unidades[row.id];
+        const open = abierta === row.id;
+        return (
+          <div key={row.id} style={{ borderTop:`1px solid ${D.border}` }}>
+            <div onClick={() => setAbierta(open ? null : row.id)} style={{ display:"flex", alignItems:"center", gap:8, padding:"9px 0", cursor:"pointer" }}>
+              <div style={{ width:22, fontSize:13, fontWeight:900, color:D.textSub }}>{idx+1}</div>
+              <div style={{ flex:1, minWidth:0 }}>
+                <div style={{ fontSize:13, fontWeight:700 }}>{row.nombre}</div>
+                <div style={{ fontSize:10, color:D.textSub }}>{(u.jugadores||[]).map(j => `${j.name} (HC ${j.hc ?? 0})`).join(" · ")}</div>
+              </div>
+              <div style={{ textAlign:"right" }}>
+                <div style={{ fontSize:15, fontWeight:900, color:colorVsPar(row.vsParHc) }}>{fmtVsPar(row.vsParHc)}</div>
+                <div style={{ fontSize:10, color:D.textSub }}>neto {row.neto}</div>
+              </div>
+              <ChevronRight size={16} color={D.textSub} style={{ transform: open ? "rotate(90deg)" : "none", transition:"transform .15s" }} />
+            </div>
+            {open && (
+              <div style={{ overflowX:"auto", paddingBottom:10 }}>
+                <table style={{ borderCollapse:"collapse", width:"100%", minWidth: pares.length*32 + 120 }}>
+                  <thead>
+                    <tr style={{ color:D.textSub, fontSize:10 }}>
+                      <th style={{ textAlign:"left", padding:"3px 4px", fontWeight:600 }}>Hoyo</th>
+                      {pares.map((_, h) => <th key={h} style={{ ...celda, fontWeight:700 }}>{h+1}</th>)}
+                      <th style={{ ...celda, fontWeight:700 }}>Tot</th>
+                    </tr>
+                    <tr style={{ color:D.textSub, fontSize:10 }}>
+                      <td style={{ padding:"2px 4px" }}>Par</td>
+                      {pares.map((p, h) => <td key={h} style={celda}>{p}</td>)}
+                      <td style={celda}>{pares.reduce((a,b)=>a+b,0)}</td>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(u.jugadores||[]).map(j => {
+                      const g = golpesBB(torneo, j.hc);
+                      let totBruto = 0, totNeto = 0;
+                      return (
+                        <tr key={j.id} style={{ borderTop:`1px solid ${D.border}` }}>
+                          <td style={{ padding:"4px", fontSize:11, fontWeight:700, whiteSpace:"nowrap" }}>{j.name.split(" ")[0]}<div style={{ fontSize:9, color:D.textSub, fontWeight:400 }}>{g.reduce((a,b)=>a+b,0)} golpes</div></td>
+                          {pares.map((_, h) => {
+                            const v = u.scoresJugadores?.[j.id]?.[h];
+                            const tiene = v !== undefined && v !== null;
+                            const neto = tiene ? v - g[h] : null;
+                            if (tiene) { totBruto += v; totNeto += neto; }
+                            const cuenta = tiene && u.scores?.[h] === neto;
+                            return (
+                              <td key={h} style={{ ...celda, background: cuenta ? D.goldDim : "transparent", borderRadius:6 }}>
+                                <div style={{ fontWeight:800 }}>{tiene ? v : "·"}</div>
+                                {tiene && g[h] > 0 && <div style={{ fontSize:9, color:D.gold, fontWeight:700 }}>{neto}</div>}
+                              </td>
+                            );
+                          })}
+                          <td style={{ ...celda, fontWeight:800 }}><div>{totBruto || "·"}</div><div style={{ fontSize:9, color:D.gold }}>{totBruto ? totNeto : ""}</div></td>
+                        </tr>
+                      );
+                    })}
+                    <tr style={{ borderTop:`2px solid ${D.border}`, background:D.goldDim }}>
+                      <td style={{ padding:"4px", fontSize:11, fontWeight:900, color:D.gold, whiteSpace:"nowrap" }}>Mejor neto</td>
+                      {pares.map((_, h) => <td key={h} style={{ ...celda, fontWeight:900, color:D.gold }}>{u.scores?.[h] ?? "·"}</td>)}
+                      <td style={{ ...celda, fontWeight:900, color:D.gold }}>{row.neto}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        );
+      })}
     </Card>
   );
 }
@@ -1932,6 +2019,7 @@ function TeamPlayView({ codigo, onExit }) {
           <div style={{ display:"flex", alignItems:"center", justifyContent:"center", gap:6, padding:"8px 0 16px", color:D.success, fontWeight:700 }}><Flag size={16}/> El torneo ha finalizado</div>
           <TablaPosiciones torneo={torneo} highlightId={unidadId} />
           <TarjetaHoyoPorHoyo torneo={torneo} />
+<TarjetaBestBall torneo={torneo} />
           {hayOyesJugador(torneo) && <OyesLiveView torneo={torneo} maxFilas={10} />}
         </div>
       ) : (
@@ -2018,6 +2106,7 @@ function TeamPlayView({ codigo, onExit }) {
             <>
               <TablaPosiciones torneo={torneo} highlightId={unidadId} />
               <TarjetaHoyoPorHoyo torneo={torneo} />
+<TarjetaBestBall torneo={torneo} />
               {hayOyesJugador(torneo) && <OyesLiveView torneo={torneo} maxFilas={10} />}
             </>
           )}
@@ -2242,6 +2331,7 @@ function ScoreRecordView({ torneoId, onExit, onCodigo }) {
           <div style={{ display:"flex", alignItems:"center", justifyContent:"center", gap:6, padding:"8px 0 16px", color:D.success, fontWeight:700 }}><Flag size={16}/> El torneo ha finalizado</div>
           <TablaPosiciones torneo={torneo} highlightId={unidadId} />
           <TarjetaHoyoPorHoyo torneo={torneo} />
+<TarjetaBestBall torneo={torneo} />
           {hayOyesJugador(torneo) && <OyesLiveView torneo={torneo} maxFilas={10} />}
         </div>
       ) : (
@@ -2284,6 +2374,7 @@ function ScoreRecordView({ torneoId, onExit, onCodigo }) {
             <>
               <TablaPosiciones torneo={torneo} highlightId={unidadId} />
               <TarjetaHoyoPorHoyo torneo={torneo} />
+<TarjetaBestBall torneo={torneo} />
               {hayOyesJugador(torneo) && <OyesLiveView torneo={torneo} maxFilas={10} />}
             </>
           )}
@@ -2981,7 +3072,7 @@ function AdminTorneoApp({ onExit }) {
     const bp = CAMPOS[key].pares || Array(18).fill(4);
     const paresNuevos = Array.from({ length: n }, (_, i) => bp[i] ?? 4);
     const base = `torneos/${torneoId}`;
-    const updates = { [`${base}/campo`]: key, [`${base}/pares`]: paresNuevos };
+    const updates = { [`${base}/campo`]: key, [`${base}/pares`]: paresNuevos, [`${base}/indiceHoyos`]: null }; // el índice vuelve al del campo nuevo
     // O'Yes: los hoyos con premio no pueden exceder los hoyos físicos del campo nuevo.
     const maxFisico = (CAMPOS[key]?.nueveHoyos && n === 18) ? 9 : n;
     if (torneo.oyes?.holes) {
@@ -3669,7 +3760,7 @@ function AdminTorneoApp({ onExit }) {
                 };
                 return (
                   <>
-                    <div style={{ fontSize:11, color:D.textSub, margin:"10px 0 6px" }}>Índice de hoyos (handicap del hoyo, 1 = el más difícil): es el número de la tarjeta del campo. Define en qué hoyos recibe golpes cada jugador. Sin capturarlo se reparte en orden 1 a {n}.</div>
+                    <div style={{ fontSize:11, color:D.textSub, margin:"10px 0 6px" }}>Índice de hoyos (handicap del hoyo, 1 = el más difícil): es el número de la tarjeta del campo. Define en qué hoyos recibe golpes cada jugador. Si el campo ya trae su índice (como La Huerta) se carga solo; si no, se reparte en orden 1 a {n} hasta que lo captures.</div>
                     <div style={{ display:"grid", gridTemplateColumns:"repeat(6, 1fr)", gap:6 }}>
                       {ix.map((v, i) => (
                         <div key={i} style={{ textAlign:"center" }}>
@@ -3680,7 +3771,7 @@ function AdminTorneoApp({ onExit }) {
                       ))}
                     </div>
                     {dup.size > 0 && <div style={{ fontSize:11, color:D.danger, marginTop:6 }}>Hay índices repetidos ({[...dup].join(", ")}). Cada hoyo debe tener un número distinto del 1 al {n}.</div>}
-                    <button onClick={() => set(ref(db, `torneos/${torneoId}/indiceHoyos`), null)} style={{ marginTop:8, padding:"6px 12px", border:`1px solid ${D.border}`, borderRadius:8, background:"transparent", color:D.textSub, fontSize:11, cursor:"pointer" }}>Restablecer (orden 1 a {n})</button>
+                    <button onClick={() => set(ref(db, `torneos/${torneoId}/indiceHoyos`), null)} style={{ marginTop:8, padding:"6px 12px", border:`1px solid ${D.border}`, borderRadius:8, background:"transparent", color:D.textSub, fontSize:11, cursor:"pointer" }}>Restablecer (índice del campo, u orden 1 a {n})</button>
                   </>
                 );
               })()}
@@ -4498,6 +4589,7 @@ function AdminTorneoApp({ onExit }) {
           <div style={{ textAlign:"center", fontSize:11, color:D.textSub, marginBottom:10 }}>Código de torneo: <b style={{ color:D.gold }}>{torneoId}</b></div>
           <TablaPosiciones torneo={torneo} />
           <TarjetaHoyoPorHoyo torneo={torneo} />
+<TarjetaBestBall torneo={torneo} />
           {torneo.status !== "finalizada" ? (
             <Btn danger onClick={finalizarTorneo}><Flag size={16}/> Finalizar torneo</Btn>
           ) : (
