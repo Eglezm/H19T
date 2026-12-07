@@ -1401,7 +1401,7 @@ function ApuestasAdmin({ torneo, torneoId }) {
 
 // Consulta de Best Ball: por pareja, el score real de cada jugador, los golpes que recibe y el neto,
 // marcando cuál contó en cada hoyo. Sirve para cualquier aclaración.
-function TarjetaBestBall({ torneo }) {
+function TarjetaBestBall({ torneo, todas }) {
   const [abierta, setAbierta] = useState(null);
   if (!torneo || !torneo._bb) return null;
   const pares = torneo.pares;
@@ -1410,13 +1410,13 @@ function TarjetaBestBall({ torneo }) {
   return (
     <Card>
       <SLabel><ClipboardList size={14}/> Best Ball · detalle por jugador</SLabel>
-      <div style={{ fontSize:11, color:D.textSub, marginBottom:8 }}>Toca una pareja para ver el score real de cada jugador. El número chico dorado es el neto (score − golpes recibidos); el fondo dorado marca el que contó para la pareja en ese hoyo.</div>
+      <div style={{ fontSize:11, color:D.textSub, marginBottom:8 }}>{todas ? "Score real de cada jugador, de la primera pareja a la última. " : "Toca una pareja para ver el score real de cada jugador. "}El número chico dorado es el neto (score − golpes recibidos); el fondo dorado marca el que contó para la pareja en ese hoyo.</div>
       {filas.map((row, idx) => {
         const u = torneo.unidades[row.id];
-        const open = abierta === row.id;
+        const open = todas || abierta === row.id;
         return (
           <div key={row.id} style={{ borderTop:`1px solid ${D.border}` }}>
-            <div onClick={() => setAbierta(open ? null : row.id)} style={{ display:"flex", alignItems:"center", gap:8, padding:"9px 0", cursor:"pointer" }}>
+            <div onClick={() => !todas && setAbierta(open ? null : row.id)} style={{ display:"flex", alignItems:"center", gap:8, padding:"9px 0", cursor:"pointer" }}>
               <div style={{ width:22, fontSize:13, fontWeight:900, color:D.textSub }}>{idx+1}</div>
               <div style={{ flex:1, minWidth:0 }}>
                 <div style={{ fontSize:13, fontWeight:700 }}>{row.nombre}</div>
@@ -2064,6 +2064,7 @@ function SpectatorTorneoView({ torneoId, vistaInicial = "todo", onExit }) {
                 <option value="tarjeta">Solo Tarjeta</option>
                 <option value="posiciones">Solo Posiciones</option>
                 {hayOyes && <option value="oyes">Solo O'Yes</option>}
+                {torneo._bb && <option value="bestball">Solo Best Ball (detalle)</option>}
                 {hayApu && <option value="apuestas">Solo Apuestas</option>}
                 <option value="auto">Automático (Posiciones → Tarjeta{hayOyes?" → O'Yes":""})</option>
               </select>
@@ -2087,6 +2088,8 @@ function SpectatorTorneoView({ torneoId, vistaInicial = "todo", onExit }) {
               <OyesLiveView torneo={torneo} big={tvMode} />
             ) : vista === "apuestas" ? (
               <ApuestasEnVivo torneo={torneo} big={tvMode} />
+            ) : vista === "bestball" ? (
+              <TarjetaBestBall torneo={torneo} todas />
             ) : (
               <div style={{ display:"flex", flexDirection:"column", gap:16 }}>
                 {vista !== "tarjeta" && <TablaPosiciones torneo={torneo} big={tvMode} />}
@@ -2119,6 +2122,7 @@ function SpectatorTorneoView({ torneoId, vistaInicial = "todo", onExit }) {
               <>
                 {vista !== "tarjeta" && <TablaPosiciones torneo={torneo} big={tvMode} />}
                 {vista !== "posiciones" && <TarjetaHoyoPorHoyo torneo={torneo} big={tvMode} />}
+                {vista !== "posiciones" && <TarjetaBestBall torneo={torneo} todas />}
                 {vista === "todo" && hayOyes && <OyesLiveView torneo={torneo} big={tvMode} />}
               </>
             )}
