@@ -1227,7 +1227,7 @@ function ApuestasPanel({ torneo, torneoId, grupoId, hole, par, posInOrder, setPo
   const configUI = (
     <Card>
       <SLabel>Apuestas de esta salida</SLabel>
-      <div style={{ fontSize:11, color:D.textSub, marginBottom:8 }}>Marca en cuáles apuestas entra cada jugador. Son apuestas aparte del torneo y solo las ven los jugadores de esta salida y el administrador.</div>
+      <div style={{ fontSize:11, color:D.textSub, marginBottom:8 }}>Marca en cuáles apuestas entra cada jugador. Son apuestas aparte del torneo. Se ven en la pantalla "Apuestas en vivo" de todos los grupos (la ve quien tenga el enlace del torneo en vivo).</div>
       {sinIndividual > 0 && <div style={{ fontSize:11, color:D.danger, marginBottom:8 }}>Las parejas o equipos normales no tienen score individual, por eso no pueden entrar a estas apuestas.</div>}
       {candidatos.length === 0 && <div style={{ fontSize:12, color:D.textSub }}>No hay jugadores con score individual en esta salida.</div>}
       {candidatos.map(({ j }) => {
@@ -1325,6 +1325,40 @@ function ApuestasPanel({ torneo, torneoId, grupoId, hole, par, posInOrder, setPo
         <button onClick={() => setConfig(true)} style={{ marginTop:10, padding:"8px 12px", border:`1px solid ${D.border}`, borderRadius:10, background:"transparent", color:D.textSub, fontSize:12, cursor:"pointer" }}>Cambiar jugadores o montos</button>
       </Card>
     </>
+  );
+}
+
+// Pantalla de solo lectura: marcador y liquidación de las apuestas de TODAS las salidas, en vivo
+function ApuestasEnVivo({ torneo, big }) {
+  const gids = Object.keys(torneo?.apuestas || {}).filter(g => torneo.apuestas[g]?.participantes && Object.keys(torneo.apuestas[g].participantes).length > 0);
+  const orden = (g) => { const u = Object.values(torneo.unidades || {}).find(x => x.grupoId === g); return [u?.horaSalida || "99:99", u?.hoyoSalida ?? 99]; };
+  gids.sort((a, b) => { const x = orden(a), y = orden(b); return x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : x[1] - y[1]; });
+  if (!torneo?.apuestasHabilitadas) return <Card><div style={{ textAlign:"center", color:D.textSub, padding:16, fontSize:13 }}>Las apuestas no están activadas en este torneo.</div></Card>;
+  if (gids.length === 0) return <Card><div style={{ textAlign:"center", color:D.textSub, padding:16, fontSize:13 }}>Ninguna salida ha configurado apuestas todavía.</div></Card>;
+  return (
+    <div style={{ display:"grid", gridTemplateColumns: big ? "repeat(2, minmax(0, 1fr))" : "1fr", gap:12 }}>
+      {gids.map(g => {
+        const us = Object.values(torneo.unidades || {}).filter(u => u.grupoId === g);
+        const titulo = us.length ? `Hoyo ${(us[0].hoyoSalida ?? 0) + 1}${us[0].horaSalida ? ` · ${us[0].horaSalida}` : ""}` : "Salida";
+        return (
+          <Card key={g}>
+            <SLabel>{titulo}</SLabel>
+            <ResumenApuestas torneo={torneo} grupoId={g} />
+          </Card>
+        );
+      })}
+    </div>
+  );
+}
+
+// Botón para ver las apuestas de los demás grupos desde la pestaña Apuestas del que anota
+function TodasApuestasToggle({ torneo }) {
+  const [ver, setVer] = useState(false);
+  return (
+    <div style={{ marginTop:12 }}>
+      <button onClick={() => setVer(v => !v)} style={{ width:"100%", padding:"11px 12px", borderRadius:12, border:`1px solid ${D.gold}`, background:D.goldDim, color:D.gold, fontSize:13, fontWeight:800, cursor:"pointer" }}>{ver ? "Ocultar apuestas de todos los grupos" : "💰 Ver apuestas de todos los grupos"}</button>
+      {ver && <div style={{ marginTop:12 }}><ApuestasEnVivo torneo={torneo} /></div>}
+    </div>
   );
 }
 
@@ -1975,6 +2009,7 @@ function SpectatorTorneoView({ torneoId, vistaInicial = "todo", onExit }) {
   // navegador móvil, al aparecer/ocultarse, dispare mediciones y reajustes de tamaño en cadena.
   const tvStyle = { fontSize:14, fontFamily:FONT_SANS, color:D.text, background:"transparent", position:"absolute", left:0, top:0, right:0, bottom:0, boxSizing:"border-box", display:"flex", flexDirection:"column", overflow:"hidden" };
   const hayOyes = torneo.oyes?.holes?.length>0;
+  const hayApu = !!torneo.apuestasHabilitadas;
   const autoViewLabel = { posiciones:"Posiciones", tarjeta:"Tarjeta", oyes:"O'Yes" }[autoViewActual];
   const autoViewIcon = { posiciones:<Trophy size={13}/>, tarjeta:<ClipboardList size={13}/>, oyes:<Target size={13}/> }[autoViewActual];
 
@@ -2029,6 +2064,7 @@ function SpectatorTorneoView({ torneoId, vistaInicial = "todo", onExit }) {
                 <option value="tarjeta">Solo Tarjeta</option>
                 <option value="posiciones">Solo Posiciones</option>
                 {hayOyes && <option value="oyes">Solo O'Yes</option>}
+                {hayApu && <option value="apuestas">Solo Apuestas</option>}
                 <option value="auto">Automático (Posiciones → Tarjeta{hayOyes?" → O'Yes":""})</option>
               </select>
               <button onClick={() => setTvMode(v => { const next = !v; if (next && vista==="todo") setVista("auto"); return next; })} style={{ padding:"4px 10px", border:`1px solid ${D.gold}`, borderRadius:14, background:D.goldDim, color:D.gold, fontSize:10, fontWeight:700, cursor:"pointer" }}>
@@ -2049,6 +2085,8 @@ function SpectatorTorneoView({ torneoId, vistaInicial = "todo", onExit }) {
               </div>
             ) : vista === "oyes" ? (
               <OyesLiveView torneo={torneo} big={tvMode} />
+            ) : vista === "apuestas" ? (
+              <ApuestasEnVivo torneo={torneo} big={tvMode} />
             ) : (
               <div style={{ display:"flex", flexDirection:"column", gap:16 }}>
                 {vista !== "tarjeta" && <TablaPosiciones torneo={torneo} big={tvMode} />}
@@ -2059,6 +2097,14 @@ function SpectatorTorneoView({ torneoId, vistaInicial = "todo", onExit }) {
           </AutoFitScale>
         ) : (
           <>
+            {hayApu && (
+              <div className="no-print" style={{ display:"flex", gap:8, marginBottom:12 }}>
+                {[["todo","Torneo"],["apuestas","Apuestas"]].map(([k, l]) => {
+                  const on = k === "apuestas" ? vista === "apuestas" : vista !== "apuestas";
+                  return <button key={k} onClick={() => setVista(k)} style={{ flex:1, padding:"10px 12px", borderRadius:12, border:`1px solid ${on ? D.gold : D.border}`, background:on ? D.goldDim : "transparent", color:on ? D.gold : D.textSub, fontSize:13, fontWeight:800, cursor:"pointer" }}>{k === "apuestas" ? "💰 " : "🏆 "}{l}</button>;
+                })}
+              </div>
+            )}
             {vista === "auto" ? (
               <div key={autoSlide} className="h19-tab-panel">
                 {autoViewActual === "posiciones" && <TablaPosiciones torneo={torneo} big={tvMode} onCycleComplete={goToNextAutoView} />}
@@ -2067,6 +2113,8 @@ function SpectatorTorneoView({ torneoId, vistaInicial = "todo", onExit }) {
               </div>
             ) : vista === "oyes" ? (
               <OyesLiveView torneo={torneo} big={tvMode} />
+            ) : vista === "apuestas" ? (
+              <ApuestasEnVivo torneo={torneo} big={tvMode} />
             ) : (
               <>
                 {vista !== "tarjeta" && <TablaPosiciones torneo={torneo} big={tvMode} />}
@@ -2488,7 +2536,10 @@ function TeamPlayView({ codigo, onExit }) {
           )}
 
           {tab === "apu" && porSalida && torneo.apuestasHabilitadas && (
-            <ApuestasPanel torneo={torneo} torneoId={torneoId} grupoId={miUnidad.grupoId} hole={hole} par={par} posInOrder={posInOrder} setPosInOrder={setPosInOrder} nHoyos={pares.length} />
+            <>
+              <ApuestasPanel torneo={torneo} torneoId={torneoId} grupoId={miUnidad.grupoId} hole={hole} par={par} posInOrder={posInOrder} setPosInOrder={setPosInOrder} nHoyos={pares.length} />
+              <TodasApuestasToggle torneo={torneo} />
+            </>
           )}
           {tab === "pos" && (
             <>
