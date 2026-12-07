@@ -8,7 +8,7 @@ import {
   Printer, Link2, X, Trash2, Star, ArrowLeftRight, RefreshCw, Eye, MessageCircle,
   Monitor, Ban, Clock, Ruler, Layers, Sparkles, ClipboardList, AlertTriangle,
   Undo2, KeyRound, Tv, Share2, LogOut, Plus, Minus, MapPin, ListChecks, Medal, ListOrdered,
-  Image as ImageIcon, Building2, Handshake,
+  Image as ImageIcon, Building2, Handshake, Coins,
 } from "lucide-react";
 import SponsorStrip from "./SponsorStrip";
 import { sponsors as catalogoPatrocinadores } from "./sponsors";
@@ -976,6 +976,391 @@ function TablaPosiciones({ torneo, highlightId, big, onCycleComplete }) {
           ))}
         </div>
       )}
+    </Card>
+  );
+}
+
+// ─── APUESTAS ENTRE JUGADORES DE UNA SALIDA ─────────────────────
+// Apuestas externas al torneo (no afectan scores, HC ni premios). Se juegan entre jugadores de la MISMA
+// salida, con el score individual de cada jugador. Se guardan en torneos/<id>/apuestas/<grupoId>.
+//  · Score: gana el menor neto (golpes − ventajas). Los demás pagan el monto al ganador.
+//  · Marcas (acumulativas, SIN ventajas): Hole in one 10, Eagle 6, Birdie 2 salen del score; Hole out 1,
+//    Sandy par 2, O'Yes 1 y Regulation 1 se anotan a mano. Se liquida por parejas: $ por punto de diferencia.
+//  · Tarjetas (sustituibles): la tiene el último que la cometió; al final paga a cada jugador el monto.
+//    Aquaman = 2+ aguas en el mismo hoyo. MP del Hoyo = tarjeta sustituible por un doble par o peor (la tiene el último que lo hizo).
+//    MP General = el peor neto (con ventajas) paga a los demás; si empatan en último, los empatados pagan a los demás.
+const MARCAS_MANUAL = [
+  { k:"holeout", n:"Hole out", pts:1, e:"🕳️" },
+  { k:"sandy", n:"Sandy par", pts:2, e:"⛱️" },
+  { k:"oyes", n:"O'Yes", pts:1, e:"⛳", soloPar3:true },
+  { k:"regulation", n:"Regulation", pts:1, e:"✅", soloPar45:true },
+];
+const TARJETAS_MANUAL = [
+  { k:"ob", n:"Out of Bound", e:"🚫" },
+  { k:"water", n:"Water", e:"💧", cuenta:true },
+  { k:"sand", n:"Sand", e:"🏖️" },
+  { k:"arbol", n:"Árbol", e:"🌳" },
+  { k:"culebra", n:"Culebra (3 putts)", e:"🐍" },
+  { k:"anaconda", n:"Anaconda (4+ putts)", e:"🐊" },
+];
+const TARJETAS_NOMBRES = { ob:"Out of Bound", water:"Water", sand:"Sand", aquaman:"Aquaman", arbol:"Árbol", culebra:"Culebra", anaconda:"Anaconda", mphoyo:"MP del Hoyo" };
+
+function scoreBrutoJ(torneo, u, j, h) {
+  if (esBestBall(torneo)) { const v = u.scoresJugadores?.[j.id]?.[h]; return v === undefined ? null : v; }
+  if ((u.jugadores || []).length === 1) { const v = u.scores?.[h]; return v === undefined ? null : v; }
+  return null; // en equipos normales no hay score individual
+}
+// Jugadores de una salida que pueden apostar (con score individual)
+function jugadoresApuesta(torneo, grupoId) {
+  const out = [];
+  Object.values(torneo.unidades || {}).filter(u => u.grupoId === grupoId).sort((a, b) => (a.ordenGrupo ?? 0) - (b.ordenGrupo ?? 0)).forEach(u => {
+    if (esBestBall(torneo) || (u.jugadores || []).length === 1) (u.jugadores || []).forEach(j => out.push({ u, j }));
+  });
+  return out;
+}
+function calcApuestas(torneo, grupoId) {
+  const ap = torneo?.apuestas?.[grupoId];
+  if (!ap || !ap.participantes) return null;
+  const pares = torneo.pares, N = pares.length;
+  const part = ap.participantes;
+  const montos = { score: ap.montos?.score ?? 50, marca: ap.montos?.marca ?? 10, tarjeta: ap.montos?.tarjeta ?? 10 };
+  const todos = jugadoresApuesta(torneo, grupoId);
+  const P = todos.filter(x => part[x.j.id]);
+  const start = Object.values(torneo.unidades || {}).find(u => u.grupoId === grupoId)?.hoyoSalida ?? 0;
+  const orden = (h) => (h - start + N) % N;
+  const ev = ap.ev || {};
+  const eventos = Object.entries(ev).map(([k, v]) => {
+    const parts = k.split("_"); const tipo = parts.pop(); const h = parseInt(parts.pop(), 10); const jid = parts.join("_");
+    return { jid, h, tipo, n: (v && v.n) || 0, ts: (v && v.ts) || 0 };
+  }).filter(e => e.n > 0);
+  const info = {};
+  P.forEach(({ u, j }) => {
+    const pj = part[j.id];
+    let bruto = 0, jugados = 0, parJ = 0, pts = 0, vsParNeto = 0;
+    const auto = { hio:0, eagle:0, birdie:0 };
+    const g = esBestBall(torneo) ? golpesBB(torneo, j.hc) : null;
+    pares.forEach((par, h) => {
+      const v = scoreBrutoJ(torneo, u, j, h);
+      if (v === null) return;
+      bruto += v; jugados++; parJ += par;
+      if (g) vsParNeto += v - par - g[h];
+      if (pj.marcas) { // las marcas usan el score real: NO cuentan las ventajas
+        if (v === 1) { auto.hio++; pts += 10; } else if (v <= par - 2) { auto.eagle++; pts += 6; } else if (v === par - 1) { auto.birdie++; pts += 2; }
+      }
+    });
+    const manual = {};
+    if (pj.marcas) MARCAS_MANUAL.forEach(m => { const c = eventos.filter(e => e.jid === String(j.id) && e.tipo === m.k).length; manual[m.k] = c; pts += c * m.pts; });
+    let neto;
+    if (g) { neto = bruto - pares.reduce((a, _, h) => a + (scoreBrutoJ(torneo, u, j, h) === null ? 0 : g[h]), 0); }
+    else { const t = calcTotales(u, pares, ventajasActivas(torneo)); neto = t.neto; vsParNeto = t.vsParHc; }
+    info[j.id] = { j, u, bruto, neto, vsParNeto, jugados, pts, auto, manual };
+  });
+  const idsScore = P.filter(x => part[x.j.id].score && info[x.j.id].jugados > 0).map(x => x.j.id);
+  const idsMarcas = P.filter(x => part[x.j.id].marcas).map(x => x.j.id);
+  const idsTarj = P.filter(x => part[x.j.id].tarjetas).map(x => x.j.id);
+  const bal = {}; P.forEach(x => { bal[x.j.id] = { score:0, marcas:0, tarjetas:0 }; });
+  // Score
+  let ganadoresScore = [];
+  if (idsScore.length >= 2) {
+    const min = Math.min(...idsScore.map(id => info[id].vsParNeto));
+    ganadoresScore = idsScore.filter(id => info[id].vsParNeto === min);
+    const bote = idsScore.length * montos.score;
+    idsScore.forEach(id => { bal[id].score = (ganadoresScore.includes(id) ? bote / ganadoresScore.length : 0) - montos.score; });
+  }
+  // Marcas: $ por punto, por parejas
+  if (idsMarcas.length >= 2) {
+    const total = idsMarcas.reduce((a, id) => a + info[id].pts, 0);
+    idsMarcas.forEach(id => { bal[id].marcas = montos.marca * (idsMarcas.length * info[id].pts - total); });
+  }
+  // Tarjetas sustituibles
+  const candidatos = [];
+  eventos.forEach(e => {
+    if (!idsTarj.includes(Number(e.jid)) && !idsTarj.includes(e.jid)) return;
+    if (e.tipo === "water" && e.n >= 2) candidatos.push({ ...e, tipo:"aquaman" });
+    candidatos.push(e);
+  });
+  const cards = {};
+  Object.keys(TARJETAS_NOMBRES).forEach(t => {
+    if (t === "mphoyo") return;
+    const lista = candidatos.filter(e => e.tipo === t).sort((a, b) => orden(a.h) - orden(b.h) || a.ts - b.ts);
+    cards[t] = lista.length ? lista[lista.length - 1].jid : null;
+  });
+  // MP del Hoyo (tarjeta sustituible): doble par o peor. La tiene el último que lo hizo; en un mismo hoyo, quien hizo más
+  // golpes; si empatan, el último en tirar (se elige a mano; si no, el último de la lista de la salida).
+  const mpDes = ap.mpDesempate || {};
+  const mpEmpates = {};
+  cards.mphoyo = null;
+  for (let k = 0; k < N; k++) {
+    const h = (start + k) % N;
+    const q = idsTarj.map(id => ({ id, v: scoreBrutoJ(torneo, info[id].u, info[id].j, h) })).filter(x => x.v !== null && x.v >= pares[h] + 2);
+    if (!q.length) continue;
+    const max = Math.max(...q.map(x => x.v));
+    const top = q.filter(x => x.v === max).map(x => x.id);
+    let elegido = top[top.length - 1];
+    if (top.length > 1) {
+      mpEmpates[h] = top;
+      const pick = mpDes[h];
+      if (pick !== undefined && pick !== null) { const m = top.find(id => String(id) === String(pick)); if (m !== undefined) elegido = m; }
+    }
+    cards.mphoyo = elegido;
+  }
+  const pagaTodos = (payerId) => {
+    if (idsTarj.length < 2) return;
+    bal[payerId].tarjetas -= montos.tarjeta * (idsTarj.length - 1);
+    idsTarj.forEach(id => { if (String(id) !== String(payerId)) bal[id].tarjetas += montos.tarjeta; });
+  };
+  Object.values(cards).forEach(jid => { if (jid !== null && jid !== undefined) { const id = P.find(x => String(x.j.id) === String(jid))?.j.id; if (id !== undefined) pagaTodos(id); } });
+  // MP General: el peor neto (con ventajas) paga a los demás. Si empatan en último lugar, los empatados pagan a los demás.
+  let mpGeneral = [];
+  if (idsTarj.length >= 2 && idsTarj.every(id => info[id].jugados > 0)) {
+    const max = Math.max(...idsTarj.map(id => info[id].vsParNeto));
+    const peores = idsTarj.filter(id => info[id].vsParNeto === max);
+    if (peores.length < idsTarj.length) {
+      mpGeneral = peores;
+      const receptores = idsTarj.filter(id => !peores.includes(id));
+      peores.forEach(pid => { bal[pid].tarjetas -= montos.tarjeta * receptores.length; receptores.forEach(id => { bal[id].tarjetas += montos.tarjeta; }); });
+    }
+  }
+  P.forEach(x => { const b = bal[x.j.id]; b.total = b.score + b.marcas + b.tarjetas; });
+  // Quién paga a quién (pocos pagos)
+  const deudores = P.map(x => ({ id:x.j.id, m:-bal[x.j.id].total })).filter(x => x.m > 0.001).sort((a, b) => b.m - a.m);
+  const acreedores = P.map(x => ({ id:x.j.id, m:bal[x.j.id].total })).filter(x => x.m > 0.001).sort((a, b) => b.m - a.m);
+  const pagos = [];
+  let di = 0, ai = 0;
+  while (di < deudores.length && ai < acreedores.length) {
+    const m = Math.min(deudores[di].m, acreedores[ai].m);
+    pagos.push({ de: deudores[di].id, a: acreedores[ai].id, monto: Math.round(m * 100) / 100 });
+    deudores[di].m -= m; acreedores[ai].m -= m;
+    if (deudores[di].m < 0.001) di++;
+    if (acreedores[ai].m < 0.001) ai++;
+  }
+  return { P, info, part, montos, cards, mpEmpates, mpGeneral, ganadoresScore, bal, pagos };
+}
+const fmtMonto = (n) => (n < 0 ? "−" : n > 0 ? "+" : "") + "$" + Math.abs(Math.round(n * 100) / 100);
+
+// Marcador, tarjetas y liquidación de la apuesta de una salida (solo lectura)
+function ResumenApuestas({ torneo, grupoId }) {
+  const r = calcApuestas(torneo, grupoId);
+  if (!r) return <div style={{ fontSize:12, color:D.textSub }}>Aún no se han configurado las apuestas de esta salida.</div>;
+  const nom = (id) => r.info[id]?.j.name || String(id);
+  const cab = { fontSize:11, fontWeight:800, letterSpacing:0.6, textTransform:"uppercase", color:D.gold, margin:"10px 0 4px" };
+  const hayTarj = r.P.some(x => r.part[x.j.id].tarjetas);
+  return (
+    <div>
+      <div style={cab}>Marcador</div>
+      <div style={{ overflowX:"auto" }}>
+        <table style={{ width:"100%", borderCollapse:"collapse", fontSize:12 }}>
+          <thead><tr style={{ color:D.textSub, fontSize:10 }}><th style={{ textAlign:"left", padding:"2px 4px" }}>Jugador</th><th>Neto vs par</th><th>Puntos</th><th>Saldo</th></tr></thead>
+          <tbody>
+            {r.P.slice().sort((a, b) => r.bal[b.j.id].total - r.bal[a.j.id].total).map(x => {
+              const i = r.info[x.j.id], b = r.bal[x.j.id];
+              const tarj = Object.entries(r.cards).filter(([, jid]) => String(jid) === String(x.j.id)).map(([t]) => TARJETAS_NOMBRES[t]);
+              if (r.mpGeneral.some(id => String(id) === String(x.j.id))) tarj.push("MP General");
+              return (
+                <tr key={x.j.id} style={{ borderTop:`1px solid ${D.border}` }}>
+                  <td style={{ padding:"6px 4px", fontWeight:700 }}>{x.j.name}
+                    {tarj.length > 0 && <div style={{ fontSize:10, color:D.danger, fontWeight:600 }}>🃏 {tarj.join(", ")}</div>}
+                  </td>
+                  <td style={{ textAlign:"center" }}>{i.jugados ? fmtVsPar(i.vsParNeto) : "·"}<div style={{ fontSize:9, color:D.textSub }}>{i.jugados ? `neto ${i.neto}` : ""}</div></td>
+                  <td style={{ textAlign:"center", fontWeight:800, color:D.gold }}>{r.part[x.j.id].marcas ? i.pts : "—"}
+                    {r.part[x.j.id].marcas && (i.auto.hio + i.auto.eagle + i.auto.birdie + Object.values(i.manual).reduce((a, c) => a + c, 0) > 0) && <div style={{ fontSize:9, color:D.textSub, fontWeight:400 }}>{[i.auto.hio && `HIO×${i.auto.hio}`, i.auto.eagle && `Eagle×${i.auto.eagle}`, i.auto.birdie && `Birdie×${i.auto.birdie}`, ...MARCAS_MANUAL.filter(m => i.manual[m.k]).map(m => `${m.n}×${i.manual[m.k]}`)].filter(Boolean).join(" ")}</div>}
+                  </td>
+                  <td style={{ textAlign:"right", fontWeight:900, color:b.total > 0 ? D.success : b.total < 0 ? D.danger : D.textSub }}>{fmtMonto(b.total)}
+                    <div style={{ fontSize:9, color:D.textSub, fontWeight:400 }}>S {fmtMonto(b.score)} · M {fmtMonto(b.marcas)} · T {fmtMonto(b.tarjetas)}</div>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      {hayTarj && (
+        <>
+          <div style={cab}>Tarjetas ahora</div>
+          <div style={{ display:"flex", flexWrap:"wrap", gap:6 }}>
+            {Object.keys(TARJETAS_NOMBRES).map(t => (
+              <span key={t} style={{ padding:"4px 8px", borderRadius:12, fontSize:11, border:`1px solid ${r.cards[t] ? D.danger : D.border}`, color:r.cards[t] ? D.danger : D.textSub }}>{TARJETAS_NOMBRES[t]}: <b>{r.cards[t] ? nom(r.cards[t]) : "—"}</b></span>
+            ))}
+            <span style={{ padding:"4px 8px", borderRadius:12, fontSize:11, border:`1px solid ${r.mpGeneral.length ? D.danger : D.border}`, color:r.mpGeneral.length ? D.danger : D.textSub }}>MP General: <b>{r.mpGeneral.length ? r.mpGeneral.map(nom).join(" y ") : "—"}</b></span>
+          </div>
+        </>
+      )}
+      <div style={cab}>Liquidación al momento</div>
+      {r.pagos.length === 0 ? <div style={{ fontSize:12, color:D.textSub }}>Sin pagos pendientes.</div> : r.pagos.map((p, i) => (
+        <div key={i} style={{ fontSize:13, padding:"4px 0" }}><b>{nom(p.de)}</b> le paga <b style={{ color:D.gold }}>${p.monto}</b> a <b>{nom(p.a)}</b></div>
+      ))}
+      <div style={{ fontSize:10, color:D.textDim, marginTop:6 }}>Score ${r.montos.score} por jugador · Marca ${r.montos.marca} por punto · Tarjeta ${r.montos.tarjeta}. Las marcas no cuentan ventajas; el Score y el MP General sí. MP del Hoyo: doble par o peor, la tiene el último que lo hizo.</div>
+    </div>
+  );
+}
+
+// Pestaña "Apuestas" de quien anota a toda la salida: configurar, capturar marcas/tarjetas del hoyo y ver la liquidación
+function ApuestasPanel({ torneo, torneoId, grupoId, hole, par, posInOrder, setPosInOrder, nHoyos }) {
+  const [config, setConfig] = useState(false);
+  const base = `torneos/${torneoId}/apuestas/${grupoId}`;
+  const ap = torneo.apuestas?.[grupoId];
+  const candidatos = jugadoresApuesta(torneo, grupoId);
+  const part = ap?.participantes || {};
+  const montos = { score: ap?.montos?.score ?? 50, marca: ap?.montos?.marca ?? 10, tarjeta: ap?.montos?.tarjeta ?? 10 };
+  const chip = (on, color) => ({ padding:"7px 10px", borderRadius:16, border:`1px solid ${on ? color : D.border}`, background:on ? color + "22" : "transparent", color:on ? color : D.textSub, fontSize:12, fontWeight:700, cursor:"pointer" });
+  const setPart = (jid, k) => { const cur = part[jid] || { score:false, marcas:false, tarjetas:false }; const nuevo = { ...cur, [k]: !cur[k] }; set(ref(db, `${base}/participantes/${jid}`), (nuevo.score || nuevo.marcas || nuevo.tarjetas) ? nuevo : null); };
+  const todos = () => candidatos.forEach(({ j }) => set(ref(db, `${base}/participantes/${j.id}`), { score:true, marcas:true, tarjetas:true }));
+  const setMonto = (k, d, paso) => set(ref(db, `${base}/montos/${k}`), Math.max(0, montos[k] + d * paso));
+  const evN = (jid, tipo) => ap?.ev?.[`${jid}_${hole}_${tipo}`]?.n || 0;
+  const setEv = (jid, tipo, n) => set(ref(db, `${base}/ev/${jid}_${hole}_${tipo}`), n > 0 ? { n, ts: Date.now() } : null);
+  const toggleEv = (jid, tipo) => {
+    const nuevo = evN(jid, tipo) > 0 ? 0 : 1;
+    if (nuevo && tipo === "anaconda") setEv(jid, "culebra", 0);
+    if (nuevo && tipo === "culebra") setEv(jid, "anaconda", 0);
+    setEv(jid, tipo, nuevo);
+  };
+  const configurado = ap && ap.participantes && Object.keys(ap.participantes).length > 0;
+  const sinIndividual = Object.values(torneo.unidades || {}).filter(u => u.grupoId === grupoId && !esBestBall(torneo) && (u.jugadores || []).length > 1).length;
+  const stepper = (label, k, paso) => (
+    <div style={{ display:"flex", alignItems:"center", gap:8, padding:"5px 0" }}>
+      <div style={{ flex:1, fontSize:13, fontWeight:600 }}>{label}</div>
+      <button onClick={() => setMonto(k, -1, paso)} style={{ width:32, height:32, borderRadius:"50%", border:`1px solid ${D.border}`, background:D.surface, color:D.text, fontSize:18, cursor:"pointer" }}>−</button>
+      <div style={{ width:56, textAlign:"center", fontSize:16, fontWeight:900, color:D.gold }}>${montos[k]}</div>
+      <button onClick={() => setMonto(k, 1, paso)} style={{ width:32, height:32, borderRadius:"50%", border:`1px solid ${D.gold}`, background:D.goldDim, color:D.gold, fontSize:18, cursor:"pointer" }}>+</button>
+    </div>
+  );
+  const configUI = (
+    <Card>
+      <SLabel>Apuestas de esta salida</SLabel>
+      <div style={{ fontSize:11, color:D.textSub, marginBottom:8 }}>Marca en cuáles apuestas entra cada jugador. Son apuestas aparte del torneo y solo las ven los jugadores de esta salida y el administrador.</div>
+      {sinIndividual > 0 && <div style={{ fontSize:11, color:D.danger, marginBottom:8 }}>Las parejas o equipos normales no tienen score individual, por eso no pueden entrar a estas apuestas.</div>}
+      {candidatos.length === 0 && <div style={{ fontSize:12, color:D.textSub }}>No hay jugadores con score individual en esta salida.</div>}
+      {candidatos.map(({ j }) => {
+        const pj = part[j.id] || {};
+        return (
+          <div key={j.id} style={{ display:"flex", alignItems:"center", gap:6, padding:"6px 0", borderTop:`1px solid ${D.border}`, flexWrap:"wrap" }}>
+            <div style={{ flex:1, minWidth:110, fontSize:13, fontWeight:700 }}>{j.name}</div>
+            <button onClick={() => setPart(j.id, "score")} style={chip(!!pj.score, D.gold)}>Score</button>
+            <button onClick={() => setPart(j.id, "marcas")} style={chip(!!pj.marcas, D.success)}>Marcas</button>
+            <button onClick={() => setPart(j.id, "tarjetas")} style={chip(!!pj.tarjetas, D.danger)}>Tarjetas</button>
+          </div>
+        );
+      })}
+      {candidatos.length > 0 && <button onClick={todos} style={{ marginTop:8, padding:"7px 12px", border:`1px solid ${D.border}`, borderRadius:10, background:"transparent", color:D.textSub, fontSize:12, cursor:"pointer" }}>Todos en todas</button>}
+      <div style={{ marginTop:10, borderTop:`1px solid ${D.border}`, paddingTop:6 }}>
+        {stepper("Score (por jugador)", "score", 10)}
+        {stepper("Marcas (por punto)", "marca", 5)}
+        {stepper("Tarjetas (cada una)", "tarjeta", 5)}
+      </div>
+    </Card>
+  );
+  if (!configurado || config) {
+    return (
+      <>
+        {configUI}
+        {configurado && <button onClick={() => setConfig(false)} style={{ width:"100%", padding:12, border:"none", borderRadius:12, background:D.gold, color:"#fff", fontWeight:800, fontSize:14, cursor:"pointer" }}>Listo</button>}
+      </>
+    );
+  }
+  const r = calcApuestas(torneo, grupoId);
+  const empateHoyo = r.mpEmpates[hole];
+  const conMarcas = candidatos.filter(({ j }) => part[j.id]?.marcas);
+  const conTarj = candidatos.filter(({ j }) => part[j.id]?.tarjetas);
+  const capturan = candidatos.filter(({ j }) => part[j.id]?.marcas || part[j.id]?.tarjetas);
+  return (
+    <>
+      <Card>
+        <div style={{ display:"flex", alignItems:"center", justifyContent:"center", gap:10, marginBottom:6 }}>
+          <button onClick={() => setPosInOrder(Math.max(0, posInOrder - 1))} disabled={posInOrder === 0} style={{ width:36, height:36, borderRadius:"50%", border:`1px solid ${D.border}`, background:"transparent", color:D.text, cursor:"pointer", opacity:posInOrder === 0 ? 0.3 : 1 }}><ChevronLeft size={18}/></button>
+          <div style={{ textAlign:"center", minWidth:110 }}>
+            <div style={{ fontSize:18, fontWeight:900 }}>Hoyo {hole + 1}</div>
+            <div style={{ fontSize:12, color:D.gold, fontWeight:700 }}>PAR {par}</div>
+          </div>
+          <button onClick={() => setPosInOrder(Math.min(nHoyos - 1, posInOrder + 1))} disabled={posInOrder === nHoyos - 1} style={{ width:36, height:36, borderRadius:"50%", border:`1px solid ${D.border}`, background:"transparent", color:D.text, cursor:"pointer", opacity:posInOrder === nHoyos - 1 ? 0.3 : 1 }}><ChevronRight size={18}/></button>
+        </div>
+        <div style={{ fontSize:10, color:D.textSub, textAlign:"center", marginBottom:6 }}>Hole in one, Eagle, Birdie y MP del hoyo (doble par o peor) salen solos del score. Aquí anota lo demás de este hoyo.</div>
+        {capturan.map(({ u, j }) => {
+          const pj = part[j.id] || {};
+          const v = scoreBrutoJ(torneo, u, j, hole);
+          const autoTxt = v === null ? null : v === 1 ? "🎯 Hole in one (10)" : v <= par - 2 ? "🦅 Eagle (6)" : v === par - 1 ? "🐦 Birdie (2)" : null;
+          return (
+            <div key={j.id} style={{ borderTop:`1px solid ${D.border}`, padding:"8px 0" }}>
+              <div style={{ display:"flex", alignItems:"baseline", justifyContent:"space-between", gap:8 }}>
+                <div style={{ fontSize:14, fontWeight:800 }}>{j.name}</div>
+                <div style={{ fontSize:11, color:D.textSub }}>score {v ?? "·"}{pj.marcas && autoTxt ? <b style={{ color:D.success, marginLeft:6 }}>{autoTxt}</b> : null}{pj.tarjetas && v !== null && v >= par + 2 ? <b style={{ color:D.danger, marginLeft:6 }}>💀 MP del hoyo</b> : null}</div>
+              </div>
+              {pj.marcas && (
+                <div style={{ display:"flex", flexWrap:"wrap", gap:6, marginTop:6 }}>
+                  {MARCAS_MANUAL.filter(m => !(m.soloPar3 && par !== 3) && !(m.soloPar45 && par < 4)).map(m => (
+                    <button key={m.k} onClick={() => toggleEv(j.id, m.k)} style={chip(evN(j.id, m.k) > 0, D.success)}>{m.e} {m.n} +{m.pts}</button>
+                  ))}
+                </div>
+              )}
+              {pj.tarjetas && (
+                <div style={{ display:"flex", flexWrap:"wrap", gap:6, marginTop:6 }}>
+                  {TARJETAS_MANUAL.map(t => t.cuenta ? (
+                    <span key={t.k} style={{ display:"inline-flex", gap:2 }}>
+                      <button onClick={() => setEv(j.id, t.k, evN(j.id, t.k) + 1)} style={chip(evN(j.id, t.k) > 0, D.danger)}>{t.e} {t.n}{evN(j.id, t.k) > 0 ? ` ×${evN(j.id, t.k)}` : ""}</button>
+                      {evN(j.id, t.k) > 0 && <button onClick={() => setEv(j.id, t.k, evN(j.id, t.k) - 1)} style={{ ...chip(false, D.danger), padding:"7px 9px" }}>−</button>}
+                    </span>
+                  ) : (
+                    <button key={t.k} onClick={() => toggleEv(j.id, t.k)} style={chip(evN(j.id, t.k) > 0, D.danger)}>{t.e} {t.n}</button>
+                  ))}
+                  {evN(j.id, "water") >= 2 && <span style={{ ...chip(true, D.danger), cursor:"default" }}>🌊 Aquaman</span>}
+                </div>
+              )}
+            </div>
+          );
+        })}
+        {empateHoyo && (
+          <div style={{ marginTop:8, padding:10, borderRadius:10, background:D.redBg, border:`1px solid ${D.danger}55` }}>
+            <div style={{ fontSize:12, fontWeight:700, color:D.danger, marginBottom:6 }}>Empate de MP del hoyo: ¿quién tiró al último?</div>
+            <div style={{ display:"flex", flexWrap:"wrap", gap:6 }}>
+              {empateHoyo.map(id => {
+                const sel = String(ap?.mpDesempate?.[hole] ?? empateHoyo[empateHoyo.length - 1]) === String(id);
+                return <button key={id} onClick={() => set(ref(db, `${base}/mpDesempate/${hole}`), id)} style={chip(sel, D.danger)}>{r.info[id]?.j.name}</button>;
+              })}
+            </div>
+          </div>
+        )}
+      </Card>
+      <Card>
+        <SLabel>Marcador y liquidación</SLabel>
+        <ResumenApuestas torneo={torneo} grupoId={grupoId} />
+        <button onClick={() => setConfig(true)} style={{ marginTop:10, padding:"8px 12px", border:`1px solid ${D.border}`, borderRadius:10, background:"transparent", color:D.textSub, fontSize:12, cursor:"pointer" }}>Cambiar jugadores o montos</button>
+      </Card>
+    </>
+  );
+}
+
+// Vista del administrador: todas las apuestas de todas las salidas
+function ApuestasAdmin({ torneo, torneoId }) {
+  const [abierta, setAbierta] = useState(null);
+  const [confirmar, setConfirmar] = useState(null);
+  if (!torneo || !torneo.apuestasHabilitadas) return null;
+  const gids = Object.keys(torneo.apuestas || {}).filter(g => torneo.apuestas[g]?.participantes);
+  return (
+    <Card>
+      <SLabel>Apuestas entre jugadores (por salida)</SLabel>
+      {gids.length === 0 && <div style={{ fontSize:12, color:D.textSub }}>Ninguna salida ha configurado apuestas todavía.</div>}
+      {gids.map(g => {
+        const us = Object.values(torneo.unidades || {}).filter(u => u.grupoId === g);
+        const titulo = us.length ? `Hoyo ${(us[0].hoyoSalida ?? 0) + 1}${us[0].horaSalida ? ` · ${us[0].horaSalida}` : ""} — ${us.map(u => u.nombre).join(", ")}` : g;
+        return (
+          <div key={g} style={{ borderTop:`1px solid ${D.border}`, padding:"8px 0" }}>
+            <div onClick={() => setAbierta(abierta === g ? null : g)} style={{ display:"flex", alignItems:"center", gap:8, cursor:"pointer" }}>
+              <div style={{ flex:1, fontSize:13, fontWeight:700 }}>{titulo}</div>
+              <ChevronRight size={16} color={D.textSub} style={{ transform:abierta === g ? "rotate(90deg)" : "none" }} />
+            </div>
+            {abierta === g && (
+              <div style={{ marginTop:8 }}>
+                <ResumenApuestas torneo={torneo} grupoId={g} />
+                {confirmar === g ? (
+                  <div style={{ display:"flex", gap:8, marginTop:10 }}>
+                    <button onClick={() => { remove(ref(db, `torneos/${torneoId}/apuestas/${g}`)); setConfirmar(null); }} style={{ flex:1, padding:8, border:"none", borderRadius:8, background:D.danger, color:"#fff", fontSize:12, fontWeight:700, cursor:"pointer" }}>Sí, borrar apuestas de esta salida</button>
+                    <button onClick={() => setConfirmar(null)} style={{ flex:1, padding:8, border:`1px solid ${D.border}`, borderRadius:8, background:"transparent", color:D.textSub, fontSize:12, cursor:"pointer" }}>Cancelar</button>
+                  </div>
+                ) : <button onClick={() => setConfirmar(g)} style={{ marginTop:10, padding:"6px 12px", border:`1px solid ${D.danger}55`, borderRadius:8, background:"transparent", color:D.danger, fontSize:11, cursor:"pointer" }}>Borrar apuestas de esta salida</button>}
+              </div>
+            )}
+          </div>
+        );
+      })}
     </Card>
   );
 }
@@ -2024,7 +2409,7 @@ function TeamPlayView({ codigo, onExit }) {
         </div>
       ) : (
         <div style={{ padding:"0 12px 96px" }}>
-          <BottomNav tabs={porSalida ? [{key:"marcar",icon:<Pencil size={16}/>,label:"Anotar"},{key:"pos",icon:<Trophy size={16}/>,label:"En vivo"}] : [{key:"marcar",icon:<Pencil size={16}/>,label:"Anotar"},{key:"mio",icon:<Eye size={16}/>,label:"Mi score"},{key:"pos",icon:<Trophy size={16}/>,label:"En vivo"}]} active={tab} onChange={cambiarTab} />
+          <BottomNav tabs={porSalida ? [{key:"marcar",icon:<Pencil size={16}/>,label:"Anotar"},...(torneo.apuestasHabilitadas ? [{key:"apu",icon:<Coins size={16}/>,label:"Apuestas"}] : []),{key:"pos",icon:<Trophy size={16}/>,label:"En vivo"}] : [{key:"marcar",icon:<Pencil size={16}/>,label:"Anotar"},{key:"mio",icon:<Eye size={16}/>,label:"Mi score"},{key:"pos",icon:<Trophy size={16}/>,label:"En vivo"}]} active={tab} onChange={cambiarTab} />
 
           <div key={tab} className="h19-tab-panel">
           {tab === "marcar" && porSalida && (
@@ -2102,6 +2487,9 @@ function TeamPlayView({ codigo, onExit }) {
             </Card>
           )}
 
+          {tab === "apu" && porSalida && torneo.apuestasHabilitadas && (
+            <ApuestasPanel torneo={torneo} torneoId={torneoId} grupoId={miUnidad.grupoId} hole={hole} par={par} posInOrder={posInOrder} setPosInOrder={setPosInOrder} nHoyos={pares.length} />
+          )}
           {tab === "pos" && (
             <>
               <TablaPosiciones torneo={torneo} highlightId={unidadId} />
@@ -3742,6 +4130,14 @@ function AdminTorneoApp({ onExit }) {
             })()}
             <div style={{ fontSize:10, color:D.textDim, marginTop:6 }}>Se puede cambiar en cualquier momento. El HC aplicado se recalcula solo: a 9 hoyos es el 50% (HC 10 → 5). Al pasar de 18 a 9 se pide confirmación si hay scores o grupos que se verían afectados.</div>
           </Card>
+          <Card>
+            <SLabel>Apuestas entre jugadores</SLabel>
+            <div style={{ display:"flex", gap:8 }}>
+              <button onClick={() => set(ref(db, `torneos/${torneoId}/apuestasHabilitadas`), null)} style={tog(!torneo.apuestasHabilitadas)}>Desactivadas</button>
+              <button onClick={() => set(ref(db, `torneos/${torneoId}/apuestasHabilitadas`), true)} style={tog(!!torneo.apuestasHabilitadas)}>Activadas</button>
+            </div>
+            <div style={{ fontSize:10, color:D.textDim, marginTop:6 }}>Apuestas externas (Score, Marcas y Tarjetas) entre jugadores de la misma salida. Quien anota a toda la salida ve una pestaña "Apuestas". No afectan scores, HC ni premios, y no se ven en la pantalla de TV.</div>
+          </Card>
           {tamañoModalidad > 1 && (
             <Card>
               <SLabel>Formato de juego</SLabel>
@@ -4590,6 +4986,7 @@ function AdminTorneoApp({ onExit }) {
           <TablaPosiciones torneo={torneo} />
           <TarjetaHoyoPorHoyo torneo={torneo} />
 <TarjetaBestBall torneo={torneo} />
+          <ApuestasAdmin torneo={torneo} torneoId={torneoId} />
           {torneo.status !== "finalizada" ? (
             <Btn danger onClick={finalizarTorneo}><Flag size={16}/> Finalizar torneo</Btn>
           ) : (
