@@ -824,6 +824,56 @@ function EncabezadoLogos({ torneo, big, side, height: heightOverride }) {
 }
 
 // ─── TARJETA DE POSICIONES (reutilizable) ─────────
+// Premios de 1°, 2° y 3° lugar del torneo (opcionales): torneo.premiosPosicion = { "1":{nombre,valor,imagen}, "2":..., "3":... }
+function premioPosicion(torneo, pos) {
+  const p = torneo?.premiosPosicion?.[pos + 1];
+  return p && (p.nombre || p.valor || p.imagen) ? p : null;
+}
+function PremiosPosicionEditor({ torneo, torneoId, subirImagen, uploadState }) {
+  const base = `torneos/${torneoId}/premiosPosicion`;
+  const [txt, setTxt] = useState(() => ({ 1:{ nombre:torneo.premiosPosicion?.[1]?.nombre || "", valor:torneo.premiosPosicion?.[1]?.valor || "" }, 2:{ nombre:torneo.premiosPosicion?.[2]?.nombre || "", valor:torneo.premiosPosicion?.[2]?.valor || "" }, 3:{ nombre:torneo.premiosPosicion?.[3]?.nombre || "", valor:torneo.premiosPosicion?.[3]?.valor || "" } }));
+  const [msg, setMsg] = useState("");
+  const refs = [useRef(null), useRef(null), useRef(null)];
+  const guardar = () => {
+    [1, 2, 3].forEach(k => {
+      set(ref(db, `${base}/${k}/nombre`), txt[k].nombre.trim() || null);
+      set(ref(db, `${base}/${k}/valor`), txt[k].valor.trim() || null);
+    });
+    setMsg("Premios guardados"); setTimeout(() => setMsg(""), 2500);
+  };
+  const ET = ["1er lugar", "2do lugar", "3er lugar"];
+  const inp = { padding:"8px 10px", border:`1px solid ${D.border}`, borderRadius:10, background:D.surface, color:D.text, fontSize:13, boxSizing:"border-box", width:"100%" };
+  return (
+    <Card>
+      <SLabel><Trophy size={14}/> Premios del 1°, 2° y 3° lugar</SLabel>
+      <div style={{ fontSize:11, color:D.textSub, marginBottom:10 }}>Opcional. Se muestran junto a cada uno de los 3 primeros lugares en las posiciones en vivo, la pantalla de anotar y el Historial. Si lo dejas vacío no se muestra nada.</div>
+      {[1, 2, 3].map(k => {
+        const img = torneo.premiosPosicion?.[k]?.imagen || null;
+        const st = uploadState["pp_" + k] || {};
+        return (
+          <div key={k} style={{ border:`1px solid ${D.border}`, borderRadius:12, padding:10, marginBottom:8 }}>
+            <div style={{ fontSize:12, fontWeight:800, color:D.gold, marginBottom:6 }}>{ET[k - 1]}</div>
+            <div style={{ display:"flex", flexDirection:"column", gap:6 }}>
+              <input value={txt[k].nombre} onChange={e => setTxt(t => ({ ...t, [k]: { ...t[k], nombre:e.target.value } }))} placeholder="Nombre del premio" style={inp} />
+              <input value={txt[k].valor} onChange={e => setTxt(t => ({ ...t, [k]: { ...t[k], valor:e.target.value } }))} placeholder="Valor o descripción" style={inp} />
+              {img && !st.uploading && <img src={getLogoUrl(img)} alt="" style={{ height:60, maxWidth:140, objectFit:"contain", borderRadius:8 }} />}
+              {st.uploading && <div style={{ fontSize:11, color:D.textSub }}>Subiendo…</div>}
+              {st.error && <div style={{ fontSize:11, color:D.danger }}>{st.error}</div>}
+              <input ref={refs[k - 1]} type="file" accept="image/png,image/jpeg,image/svg+xml" style={{ display:"none" }} onChange={e => { const f = e.target.files[0]; if (f) subirImagen(f, "pp_" + k, "", d => set(ref(db, `${base}/${k}/imagen`), d), 400); e.target.value = ""; }} />
+              <div style={{ display:"flex", gap:8 }}>
+                <button onClick={() => refs[k - 1].current.click()} disabled={st.uploading} style={{ flex:1, padding:8, border:`1px solid ${D.gold}`, borderRadius:8, background:D.goldDim, color:D.gold, fontSize:11, fontWeight:700, cursor:st.uploading ? "default" : "pointer" }}>{img ? "Reemplazar imagen" : "Agregar imagen"}</button>
+                {img && !st.uploading && <button onClick={() => remove(ref(db, `${base}/${k}/imagen`))} style={{ padding:"8px 10px", border:`1px solid ${D.danger}44`, borderRadius:8, background:"transparent", color:D.danger, cursor:"pointer" }}><Trash2 size={13}/></button>}
+              </div>
+            </div>
+          </div>
+        );
+      })}
+      <Btn onClick={guardar}>Guardar premios</Btn>
+      {msg && <div style={{ textAlign:"center", fontSize:12, color:D.success, fontWeight:700, marginTop:6 }}>✓ {msg}</div>}
+    </Card>
+  );
+}
+
 function TablaPosiciones({ torneo, highlightId, big, onCycleComplete }) {
   const allRowsCompleto = leaderboard(torneo);
   // Pantalla completa (proyección): solo los 6 primeros lugares, una página; fuera de pantalla
@@ -927,7 +977,7 @@ function TablaPosiciones({ torneo, highlightId, big, onCycleComplete }) {
               </span>
             </div>
             <div style={{ flex:1, minWidth:0 }}>
-              {top3 && <div style={{ fontSize:r.label, fontWeight:800, letterSpacing:"0.09em", textTransform:"uppercase", color:r.color, marginBottom:1 }}>{LABELS[pos]}</div>}
+              {top3 && <div style={{ fontSize:r.label, fontWeight:800, letterSpacing:"0.09em", textTransform:"uppercase", color:r.color, marginBottom:1 }}>{LABELS[pos]}{premioPosicion(torneo, pos) && <span style={{ textTransform:"none", letterSpacing:0, fontWeight:700, color:D.text }}> · 🎁 {[premioPosicion(torneo, pos).nombre, premioPosicion(torneo, pos).valor].filter(Boolean).join(" — ")}</span>}</div>}
               {big ? (
                 // En pantalla completa: nombre + info en la misma línea (en vez de una debajo de otra)
                 // para que cada fila ocupe menos alto y el texto pueda verse más grande.
@@ -958,6 +1008,7 @@ function TablaPosiciones({ torneo, highlightId, big, onCycleComplete }) {
                 </>
               )}
             </div>
+            {top3 && premioPosicion(torneo, pos)?.imagen && <img src={getLogoUrl(premioPosicion(torneo, pos).imagen)} alt="" style={{ height:big?56:38, maxWidth:big?96:64, objectFit:"contain", borderRadius:6, flexShrink:0 }} />}
             <div style={{ textAlign:"right", flexShrink:0 }}>
               <div style={{ fontSize:top3?r.score:fs.sub+6, fontWeight:900, lineHeight:1, color:colorVsPar(u.vsParHc) }}>{fmtVsPar(u.vsParHc)}</div>
               <div style={{ fontSize:top3?(big?10:8):fs.sub, color:D.textDim, whiteSpace:"nowrap", marginTop:top3?3:0 }}>{ventajasActivas(torneo) ? `${u.brutoReal} · Ventaja ${fmtVentaja(u.ventaja)}` : `${u.brutoReal} − ${u.hcAplicado}`}</div>
@@ -3711,7 +3762,7 @@ function AdminTorneoApp({ onExit }) {
   // Procesa (comprime) la imagen en el propio navegador y la guarda directo en Realtime Database.
   // slotKey identifica el elemento en uploadState ("campo", "torneo", o el id del patrocinador).
   // "path" se conserva vacío (ya no hay archivo en Storage que borrar al reemplazar/eliminar).
-  const subirImagen = (file, slotKey, path, onDone) => {
+  const subirImagen = (file, slotKey, path, onDone, maxDim) => {
     if (!file) return;
     if (!TIPOS_PERMITIDOS.includes(file.type)) {
       setUploadState(s => ({ ...s, [slotKey]: { uploading:false, progress:0, error:"Formato no permitido. Usa PNG, JPG o SVG.", preview:null } }));
@@ -3723,7 +3774,7 @@ function AdminTorneoApp({ onExit }) {
     }
     const localPreview = URL.createObjectURL(file);
     setUploadState(s => ({ ...s, [slotKey]: { uploading:true, progress:30, error:"", preview:localPreview } }));
-    comprimirImagen(file)
+    comprimirImagen(file, maxDim || 700)
       .then(dataUri => {
         if (dataUri.length > MAX_TAMANO_FINAL) {
           setUploadState(s => ({ ...s, [slotKey]: { uploading:false, progress:0, error:"La imagen sigue siendo muy pesada incluso comprimida. Prueba con una más simple o de menor resolución.", preview:null } }));
@@ -3878,6 +3929,7 @@ function AdminTorneoApp({ onExit }) {
       ganador: rows[0]?.nombre || "—", netoGanador: rows[0]?.neto ?? null,
       ventajasManuales: ventajasActivas(torneo),
       ...(esBestBall(torneo) ? { formato: "bestball" } : {}),
+      ...(torneo.premiosPosicion ? { premiosPosicion: torneo.premiosPosicion } : {}),
       ...(torneo.oyes ? { oyes: torneo.oyes } : {}),
       ...(torneo.oyesEntradas ? { oyesEntradas: torneo.oyesEntradas } : {}),
       unidades: rows.map(u => ({ id:u.id, nombre:u.nombre, jugadores:u.jugadores, hcAplicado:u.hcAplicado, neto:u.neto, brutoReal:u.brutoReal, ventaja:u.ventaja || 0, medioGolpe:!!u.medioGolpe, scores:u.scores })),
@@ -4274,6 +4326,7 @@ function AdminTorneoApp({ onExit }) {
             <button onClick={() => aplicarHcPercent(torneo.hcPercent, true)} style={{ marginTop:8, padding:"7px 12px", border:`1px solid ${D.border}`, borderRadius:10, background:"transparent", color:D.textSub, fontSize:12, cursor:"pointer" }}>Recalcular HC aplicado de todas las unidades</button>
             <div style={{ fontSize:10, color:D.textDim, marginTop:6 }}>El HC aplicado se redondea así: de 9.5 a 10.4 queda en 10, de 10.5 a 11.4 queda en 11 (el .5 sube). Se puede cambiar en cualquier momento: el HC aplicado de todas las unidades se recalcula solo y los scores no se tocan. Con 0% se pueden usar las ventajas manuales.</div>
           </Card>
+          <PremiosPosicionEditor torneo={torneo} torneoId={torneoId} subirImagen={subirImagen} uploadState={uploadState} />
           <Card>
             <SLabel>Ventajas manuales por jugador o equipo</SLabel>
             {Number(torneo.hcPercent) > 0 ? (
@@ -5175,7 +5228,9 @@ function AdminTorneoApp({ onExit }) {
                         <div style={{ flex:1 }}>
                           <div style={{ fontSize:12, fontWeight:600 }}>{u.nombre}</div>
                           <div style={{ fontSize:10, color:D.textSub }}>{u.jugadores.map(j=>j.name).join(", ")}</div>
+                          {pos < 3 && premioPosicion(r, pos) && <div style={{ fontSize:10, color:D.gold, fontWeight:700, marginTop:2 }}>🎁 {[premioPosicion(r, pos).nombre, premioPosicion(r, pos).valor].filter(Boolean).join(" — ")}</div>}
                         </div>
+                        {pos < 3 && premioPosicion(r, pos)?.imagen && <img src={getLogoUrl(premioPosicion(r, pos).imagen)} alt="" style={{ height:34, maxWidth:56, objectFit:"contain", borderRadius:6 }} />}
                         <div style={{ textAlign:"right" }}>
                           <div style={{ fontSize:13, fontWeight:900, color:D.gold }}>{u.neto}</div>
                           {r.ventajasManuales && <div style={{ fontSize:9, color:D.textSub }}>{u.brutoReal} · Ventaja {fmtVentaja(u.ventaja)}</div>}
