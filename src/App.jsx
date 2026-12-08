@@ -1018,7 +1018,7 @@ function jugadoresApuesta(torneo, grupoId) {
   });
   return out;
 }
-function calcApuestas(torneo, grupoId) {
+function calcApuestas(torneo, grupoId, limOrden) {
   const ap = torneo?.apuestas?.[grupoId];
   if (!ap || !ap.participantes) return null;
   const pares = torneo.pares, N = pares.length;
@@ -1033,6 +1033,14 @@ function calcApuestas(torneo, grupoId) {
     const parts = k.split("_"); const tipo = parts.pop(); const h = parseInt(parts.pop(), 10); const jid = parts.join("_");
     return { jid, h, tipo, n: (v && v.n) || 0, ts: (v && v.ts) || 0 };
   }).filter(e => e.n > 0);
+  // O'Yes y Regulation: solo UN jugador por hoyo se lo lleva (el que quedó más cerca). Si hubiera varios, cuenta el último anotado.
+  const EXCL = ["oyes", "regulation"];
+  EXCL.forEach(tp => {
+    const porHoyo = {};
+    eventos.filter(e => e.tipo === tp).forEach(e => { if (!porHoyo[e.h] || e.ts >= porHoyo[e.h].ts) porHoyo[e.h] = e; });
+    for (let i = eventos.length - 1; i >= 0; i--) { if (eventos[i].tipo === tp && porHoyo[eventos[i].h] !== eventos[i]) eventos.splice(i, 1); }
+  });
+  const lim = limOrden === undefined || limOrden === null ? N - 1 : limOrden; // para saber quién trae cada tarjeta hasta cierto hoyo
   const info = {};
   P.forEach(({ u, j }) => {
     const pj = part[j.id];
@@ -1075,22 +1083,24 @@ function calcApuestas(torneo, grupoId) {
   // Tarjetas sustituibles
   const candidatos = [];
   eventos.forEach(e => {
+    if (orden(e.h) > lim) return;
     if (!idsTarj.includes(Number(e.jid)) && !idsTarj.includes(e.jid)) return;
     if (e.tipo === "water" && e.n >= 2) candidatos.push({ ...e, tipo:"aquaman" });
     candidatos.push(e);
   });
-  const cards = {};
+  const cards = {}, cardsH = {};
   Object.keys(TARJETAS_NOMBRES).forEach(t => {
     if (t === "mphoyo") return;
     const lista = candidatos.filter(e => e.tipo === t).sort((a, b) => orden(a.h) - orden(b.h) || a.ts - b.ts);
     cards[t] = lista.length ? lista[lista.length - 1].jid : null;
+    cardsH[t] = lista.length ? lista[lista.length - 1].h : null;
   });
   // MP del Hoyo (tarjeta sustituible): doble par o peor. La tiene el último que lo hizo; en un mismo hoyo, quien hizo más
   // golpes; si empatan, el último en tirar (se elige a mano; si no, el último de la lista de la salida).
   const mpDes = ap.mpDesempate || {};
   const mpEmpates = {};
-  cards.mphoyo = null;
-  for (let k = 0; k < N; k++) {
+  cards.mphoyo = null; cardsH.mphoyo = null;
+  for (let k = 0; k <= lim && k < N; k++) {
     const h = (start + k) % N;
     const q = idsTarj.map(id => ({ id, v: scoreBrutoJ(torneo, info[id].u, info[id].j, h) })).filter(x => x.v !== null && x.v >= pares[h] + 2);
     if (!q.length) continue;
@@ -1102,7 +1112,7 @@ function calcApuestas(torneo, grupoId) {
       const pick = mpDes[h];
       if (pick !== undefined && pick !== null) { const m = top.find(id => String(id) === String(pick)); if (m !== undefined) elegido = m; }
     }
-    cards.mphoyo = elegido;
+    cards.mphoyo = elegido; cardsH.mphoyo = h;
   }
   const pagaTodos = (payerId) => {
     if (idsTarj.length < 2) return;
@@ -1134,7 +1144,7 @@ function calcApuestas(torneo, grupoId) {
     if (deudores[di].m < 0.001) di++;
     if (acreedores[ai].m < 0.001) ai++;
   }
-  return { P, info, part, montos, cards, mpEmpates, mpGeneral, ganadoresScore, bal, pagos };
+  return { P, info, part, montos, cards, cardsH, mpEmpates, mpGeneral, ganadoresScore, bal, pagos };
 }
 const fmtMonto = (n) => (n < 0 ? "−" : n > 0 ? "+" : "") + "$" + Math.abs(Math.round(n * 100) / 100);
 
@@ -1208,12 +1218,17 @@ function ApuestasPanel({ torneo, torneoId, grupoId, hole, par, posInOrder, setPo
   const setMonto = (k, d, paso) => set(ref(db, `${base}/montos/${k}`), Math.max(0, montos[k] + d * paso));
   const evN = (jid, tipo) => ap?.ev?.[`${jid}_${hole}_${tipo}`]?.n || 0;
   const setEv = (jid, tipo, n) => set(ref(db, `${base}/ev/${jid}_${hole}_${tipo}`), n > 0 ? { n, ts: Date.now() } : null);
+  // Solo un jugador por hoyo se lleva O'Yes / Regulation / cada tarjeta: el último que lo anota. Al anotarlo a uno se le quita a los demás en ese hoyo
+  // (la excepción es Water con 2+ en el hoyo, que es Aquaman y no se pierde).
+  const quitarOtros = (jid, tipo) => candidatos.forEach(({ j }) => { if (String(j.id) !== String(jid) && evN(j.id, tipo) > 0 && !(tipo === "water" && evN(j.id, tipo) >= 2)) setEv(j.id, tipo, 0); });
   const toggleEv = (jid, tipo) => {
-    const nuevo = evN(jid, tipo) > 0 ? 0 : 1;
-    if (nuevo && tipo === "anaconda") setEv(jid, "culebra", 0);
-    if (nuevo && tipo === "culebra") setEv(jid, "anaconda", 0);
-    setEv(jid, tipo, nuevo);
+    if (evN(jid, tipo) > 0) { setEv(jid, tipo, 0); return; }
+    quitarOtros(jid, tipo);
+    if (tipo === "anaconda") setEv(jid, "culebra", 0);
+    if (tipo === "culebra") setEv(jid, "anaconda", 0);
+    setEv(jid, tipo, 1);
   };
+  const sumaWater = (jid) => { const n = evN(jid, "water"); if (n === 0) quitarOtros(jid, "water"); setEv(jid, "water", n + 1); };
   const configurado = ap && ap.participantes && Object.keys(ap.participantes).length > 0;
   const sinIndividual = Object.values(torneo.unidades || {}).filter(u => u.grupoId === grupoId && !esBestBall(torneo) && (u.jugadores || []).length > 1).length;
   const stepper = (label, k, paso) => (
@@ -1258,6 +1273,11 @@ function ApuestasPanel({ torneo, torneoId, grupoId, hole, par, posInOrder, setPo
     );
   }
   const r = calcApuestas(torneo, grupoId);
+  const rHoy = calcApuestas(torneo, grupoId, posInOrder);                       // quién trae cada tarjeta en este hoyo
+  const rIni = posInOrder > 0 ? calcApuestas(torneo, grupoId, posInOrder - 1) : null; // y al iniciarlo
+  const traeTarj = (rr) => rr ? Object.keys(TARJETAS_NOMBRES).filter(t => rr.cards[t] !== null && rr.cards[t] !== undefined).map(t => ({ t, jid: rr.cards[t] })) : [];
+  const alIniciar = traeTarj(rIni);
+  const hayTarjetas = candidatos.some(({ j }) => part[j.id]?.tarjetas);
   const empateHoyo = r.mpEmpates[hole];
   const conMarcas = candidatos.filter(({ j }) => part[j.id]?.marcas);
   const conTarj = candidatos.filter(({ j }) => part[j.id]?.tarjetas);
@@ -1273,7 +1293,17 @@ function ApuestasPanel({ torneo, torneoId, grupoId, hole, par, posInOrder, setPo
           </div>
           <button onClick={() => setPosInOrder(Math.min(nHoyos - 1, posInOrder + 1))} disabled={posInOrder === nHoyos - 1} style={{ width:36, height:36, borderRadius:"50%", border:`1px solid ${D.border}`, background:"transparent", color:D.text, cursor:"pointer", opacity:posInOrder === nHoyos - 1 ? 0.3 : 1 }}><ChevronRight size={18}/></button>
         </div>
-        <div style={{ fontSize:10, color:D.textSub, textAlign:"center", marginBottom:6 }}>Hole in one, Eagle, Birdie y MP del hoyo (doble par o peor) salen solos del score. Aquí anota lo demás de este hoyo.</div>
+        <div style={{ fontSize:10, color:D.textSub, textAlign:"center", marginBottom:6 }}>Hole in one, Eagle, Birdie y MP del hoyo (doble par o peor) salen solos del score. Aquí anota lo demás de este hoyo. Solo un jugador por hoyo se lleva el O'Yes, el Regulation o cada tarjeta (el último que lo anotes); la tarjeta se queda con él en los hoyos siguientes hasta que otro la cometa.</div>
+        {hayTarjetas && (
+          <div style={{ margin:"4px 0 8px", padding:"8px 10px", borderRadius:10, background:D.redBg, border:`1px solid ${D.danger}33` }}>
+            <div style={{ fontSize:10, fontWeight:800, letterSpacing:0.6, textTransform:"uppercase", color:D.danger, marginBottom:4 }}>Tarjetas que trae cada jugador al iniciar este hoyo</div>
+            {alIniciar.length === 0 ? <div style={{ fontSize:12, color:D.textSub }}>{posInOrder === 0 ? "Es el primer hoyo: nadie trae tarjetas." : "Nadie trae tarjetas."}</div> : (
+              <div style={{ display:"flex", flexWrap:"wrap", gap:6 }}>
+                {alIniciar.map(({ t, jid }) => <span key={t} style={{ padding:"3px 8px", borderRadius:12, fontSize:11, border:`1px solid ${D.danger}`, color:D.danger }}>{TARJETAS_NOMBRES[t]}: <b>{r.info[jid]?.j.name || jid}</b></span>)}
+              </div>
+            )}
+          </div>
+        )}
         {capturan.map(({ u, j }) => {
           const pj = part[j.id] || {};
           const v = scoreBrutoJ(torneo, u, j, hole);
@@ -1293,15 +1323,19 @@ function ApuestasPanel({ torneo, torneoId, grupoId, hole, par, posInOrder, setPo
               )}
               {pj.tarjetas && (
                 <div style={{ display:"flex", flexWrap:"wrap", gap:6, marginTop:6 }}>
-                  {TARJETAS_MANUAL.map(t => t.cuenta ? (
-                    <span key={t.k} style={{ display:"inline-flex", gap:2 }}>
-                      <button onClick={() => setEv(j.id, t.k, evN(j.id, t.k) + 1)} style={chip(evN(j.id, t.k) > 0, D.danger)}>{t.e} {t.n}{evN(j.id, t.k) > 0 ? ` ×${evN(j.id, t.k)}` : ""}</button>
-                      {evN(j.id, t.k) > 0 && <button onClick={() => setEv(j.id, t.k, evN(j.id, t.k) - 1)} style={{ ...chip(false, D.danger), padding:"7px 9px" }}>−</button>}
-                    </span>
-                  ) : (
-                    <button key={t.k} onClick={() => toggleEv(j.id, t.k)} style={chip(evN(j.id, t.k) > 0, D.danger)}>{t.e} {t.n}</button>
-                  ))}
-                  {evN(j.id, "water") >= 2 && <span style={{ ...chip(true, D.danger), cursor:"default" }}>🌊 Aquaman</span>}
+                  {TARJETAS_MANUAL.map(t => {
+                    const trae = String(rHoy.cards[t.k]) === String(j.id);               // la trae este jugador (en este hoyo o desde antes)
+                    const desde = trae && rHoy.cardsH[t.k] !== hole ? ` · desde H${rHoy.cardsH[t.k] + 1}` : "";
+                    return t.cuenta ? (
+                      <span key={t.k} style={{ display:"inline-flex", gap:2 }}>
+                        <button onClick={() => sumaWater(j.id)} style={chip(trae, D.danger)}>{t.e} {t.n}{evN(j.id, t.k) > 0 ? ` ×${evN(j.id, t.k)}` : ""}{desde}</button>
+                        {evN(j.id, t.k) > 0 && <button onClick={() => setEv(j.id, t.k, evN(j.id, t.k) - 1)} style={{ ...chip(false, D.danger), padding:"7px 9px" }}>−</button>}
+                      </span>
+                    ) : (
+                      <button key={t.k} onClick={() => toggleEv(j.id, t.k)} style={chip(trae, D.danger)}>{t.e} {t.n}{desde}</button>
+                    );
+                  })}
+                  {String(rHoy.cards.aquaman) === String(j.id) && <span style={{ ...chip(true, D.danger), cursor:"default" }}>🌊 Aquaman{rHoy.cardsH.aquaman !== hole ? ` · desde H${rHoy.cardsH.aquaman + 1}` : ""}</span>}
                 </div>
               )}
             </div>
