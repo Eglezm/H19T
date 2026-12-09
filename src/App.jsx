@@ -1,5 +1,5 @@
 import { createPortal } from "react-dom";
-import { useState, useEffect, useRef, useLayoutEffect, createContext, useContext } from "react";
+import { useState, useEffect, useRef, useLayoutEffect, createContext, useContext, Fragment } from "react";
 import { initializeApp } from "firebase/app";
 import { getDatabase, ref, set, onValue, remove, get, runTransaction } from "firebase/database";
 import { getStorage, ref as storageRef, uploadBytesResumable, getDownloadURL, deleteObject, listAll } from "firebase/storage";
@@ -1484,9 +1484,98 @@ function ApuestasAdmin({ torneo, torneoId }) {
   );
 }
 
+// Tabla de ventajas de Best Ball: golpes que recibe cada jugador en cada hoyo según su HC, el % del torneo y el índice de hoyos.
+function datosVentajasBB(torneo) {
+  const n = torneo.pares.length, ix = indiceHoyosEfectivo(torneo);
+  const jugadores = [];
+  Object.values(torneo.unidades || {}).sort((a, b) => (a.hoyoSalida ?? 99) - (b.hoyoSalida ?? 99) || String(a.horaSalida || "").localeCompare(String(b.horaSalida || "")) || (a.ordenGrupo ?? 0) - (b.ordenGrupo ?? 0)).forEach(u => {
+    (u.jugadores || []).forEach(j => { const g = golpesBB(torneo, j.hc); jugadores.push({ equipo:u.nombre, nombre:j.name, hc:j.hc ?? 0, g, total:g.reduce((a, b) => a + b, 0) }); });
+  });
+  return { n, ix, jugadores };
+}
+function textoVentajasBB(torneo) {
+  const { ix, jugadores } = datosVentajasBB(torneo);
+  const lineas = [`*${torneo.nombre} · Ventajas Best Ball* (HC ${torneo.hcPercent}%)`, `Índice de hoyos: ${ix.map((v, h) => `H${h + 1}=${v}`).join(" ")}`, ""];
+  let eq = null;
+  jugadores.forEach(p => {
+    if (p.equipo !== eq) { eq = p.equipo; lineas.push(`*${eq}*`); }
+    const hs = p.g.map((v, h) => v > 0 ? `${h + 1}${v > 1 ? `(x${v})` : ""}` : null).filter(Boolean);
+    lineas.push(`• ${p.nombre} (HC ${p.hc}) → ${p.total} golpe${p.total === 1 ? "" : "s"}${hs.length ? ": hoyos " + hs.join(", ") : ""}`);
+  });
+  return lineas.join("\n");
+}
+function TablaVentajasBB({ torneo, abierta0 }) {
+  const [abierta, setAbierta] = useState(!!abierta0);
+  const [msg, setMsg] = useState("");
+  if (!torneo || !torneo._bb) return null;
+  const { n, ix, jugadores } = datosVentajasBB(torneo);
+  const pares = torneo.pares;
+  const celda = { textAlign:"center", padding:"4px 3px", minWidth:26, fontSize:12 };
+  const copiar = () => { try { navigator.clipboard.writeText(textoVentajasBB(torneo)); setMsg("Texto copiado"); } catch (e) { setMsg("No se pudo copiar"); } setTimeout(() => setMsg(""), 2500); };
+  const imprimir = () => {
+    const w = window.open("", "_blank"); if (!w) return;
+    const esc = (x) => String(x).replace(/[&<>]/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;" }[c]));
+    let eq = null, filas = "";
+    jugadores.forEach(p => {
+      if (p.equipo !== eq) { eq = p.equipo; filas += `<tr><td colspan="${n + 3}" style="background:#eee;font-weight:bold;text-align:left">${esc(eq)}</td></tr>`; }
+      filas += `<tr><td style="text-align:left">${esc(p.nombre)}</td><td>${esc(p.hc)}</td>${p.g.map(v => `<td style="${v > 0 ? "background:#f3e3a0;font-weight:bold" : "color:#aaa"}">${v > 0 ? v : "·"}</td>`).join("")}<td><b>${p.total}</b></td></tr>`;
+    });
+    w.document.write(`<html><head><title>Ventajas Best Ball</title><style>body{font-family:Arial,sans-serif;padding:16px}table{border-collapse:collapse;width:100%;font-size:12px}td,th{border:1px solid #bbb;padding:4px 3px;text-align:center}h2{margin:0 0 4px}</style></head><body><h2>${esc(torneo.nombre)} · Ventajas Best Ball</h2><div style="font-size:12px;margin-bottom:8px">HC ${esc(torneo.hcPercent)}% · golpes que recibe cada jugador en cada hoyo</div><table><tr><th style="text-align:left">Jugador</th><th>HC</th>${pares.map((_, h) => `<th>${h + 1}</th>`).join("")}<th>Total</th></tr><tr><td style="text-align:left">Par</td><td></td>${pares.map(p => `<td>${p}</td>`).join("")}<td>${pares.reduce((a, b) => a + b, 0)}</td></tr><tr><td style="text-align:left">Índice</td><td></td>${ix.map(v => `<td>${v}</td>`).join("")}<td></td></tr>${filas}</table></body></html>`);
+    w.document.close(); w.focus(); setTimeout(() => w.print(), 300);
+  };
+  return (
+    <Card>
+      <div onClick={() => setAbierta(a => !a)} style={{ display:"flex", alignItems:"center", gap:8, cursor:"pointer" }}>
+        <SLabel style={{ margin:0, flex:1 }}><Flag size={14}/> Ventajas por jugador (golpes por hoyo)</SLabel>
+        <ChevronRight size={16} color={D.textSub} style={{ transform:abierta ? "rotate(90deg)" : "none", transition:"transform .15s" }} />
+      </div>
+      {abierta && (
+        <div style={{ marginTop:8 }}>
+          <div style={{ fontSize:11, color:D.textSub, marginBottom:8 }}>Golpes que recibe cada jugador según su HC, el {torneo.hcPercent}% del torneo y el índice de hoyos (1 = el más difícil). Los hoyos marcados en dorado son donde recibe golpe.</div>
+          <div style={{ overflowX:"auto" }}>
+            <table style={{ borderCollapse:"collapse", width:"100%", minWidth:n * 28 + 130 }}>
+              <thead>
+                <tr style={{ color:D.textSub, fontSize:10 }}>
+                  <th style={{ textAlign:"left", padding:"3px 4px" }}>Hoyo</th>
+                  {pares.map((_, h) => <th key={h} style={{ ...celda, fontWeight:700 }}>{h + 1}</th>)}
+                  <th style={{ ...celda, fontWeight:700 }}>Tot</th>
+                </tr>
+                <tr style={{ color:D.textSub, fontSize:10 }}><td style={{ padding:"2px 4px" }}>Par</td>{pares.map((p, h) => <td key={h} style={celda}>{p}</td>)}<td style={celda}>{pares.reduce((a, b) => a + b, 0)}</td></tr>
+                <tr style={{ color:D.textSub, fontSize:10 }}><td style={{ padding:"2px 4px" }}>Índice</td>{ix.map((v, h) => <td key={h} style={celda}>{v}</td>)}<td style={celda}></td></tr>
+              </thead>
+              <tbody>
+                {jugadores.map((p, i) => (
+                  <Fragment key={i}>
+                    {(i === 0 || jugadores[i - 1].equipo !== p.equipo) && <tr><td colSpan={n + 2} style={{ padding:"8px 4px 2px", fontSize:11, fontWeight:800, color:D.gold }}>{p.equipo}</td></tr>}
+                    <tr style={{ borderTop:`1px solid ${D.border}` }}>
+                      <td style={{ padding:"4px", fontSize:11, fontWeight:700, whiteSpace:"nowrap" }}>{p.nombre.split(" ")[0]}<div style={{ fontSize:9, color:D.textSub, fontWeight:400 }}>HC {p.hc}</div></td>
+                      {p.g.map((v, h) => <td key={h} style={{ ...celda, background:v > 0 ? D.goldDim : "transparent", color:v > 0 ? D.gold : D.textDim, fontWeight:v > 0 ? 900 : 400 }}>{v > 0 ? v : "·"}</td>)}
+                      <td style={{ ...celda, fontWeight:900 }}>{p.total}</td>
+                    </tr>
+                  </Fragment>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div style={{ display:"flex", flexWrap:"wrap", gap:8, marginTop:10 }}>
+            <button onClick={() => window.open(`https://wa.me/?text=${encodeURIComponent(textoVentajasBB(torneo))}`, "_blank")} style={{ flex:"1 1 120px", padding:"10px", border:"none", borderRadius:10, background:"#25D366", color:"#fff", fontSize:12, fontWeight:700, cursor:"pointer" }}><MessageCircle size={14}/> WhatsApp</button>
+            <button onClick={copiar} style={{ flex:"1 1 120px", padding:"10px", border:`1px solid ${D.border}`, borderRadius:10, background:"transparent", color:D.textSub, fontSize:12, fontWeight:700, cursor:"pointer" }}>Copiar texto</button>
+            <button onClick={imprimir} style={{ flex:"1 1 120px", padding:"10px", border:`1px solid ${D.border}`, borderRadius:10, background:"transparent", color:D.textSub, fontSize:12, fontWeight:700, cursor:"pointer" }}><Printer size={14}/> Imprimir / PDF</button>
+          </div>
+          {msg && <div style={{ textAlign:"center", fontSize:12, color:D.success, fontWeight:700, marginTop:6 }}>✓ {msg}</div>}
+        </div>
+      )}
+    </Card>
+  );
+}
+function TarjetaBestBall({ torneo, todas }) {
+  if (!torneo || !torneo._bb) return null;
+  return (<><TablaVentajasBB torneo={torneo} /><TarjetaBestBallDetalle torneo={torneo} todas={todas} /></>);
+}
+
 // Consulta de Best Ball: por pareja, el score real de cada jugador, los golpes que recibe y el neto,
 // marcando cuál contó en cada hoyo. Sirve para cualquier aclaración.
-function TarjetaBestBall({ torneo, todas }) {
+function TarjetaBestBallDetalle({ torneo, todas }) {
   const [abierta, setAbierta] = useState(null);
   if (!torneo || !torneo._bb) return null;
   const pares = torneo.pares;
@@ -4326,6 +4415,7 @@ function AdminTorneoApp({ onExit }) {
             <button onClick={() => aplicarHcPercent(torneo.hcPercent, true)} style={{ marginTop:8, padding:"7px 12px", border:`1px solid ${D.border}`, borderRadius:10, background:"transparent", color:D.textSub, fontSize:12, cursor:"pointer" }}>Recalcular HC aplicado de todas las unidades</button>
             <div style={{ fontSize:10, color:D.textDim, marginTop:6 }}>El HC aplicado se redondea así: de 9.5 a 10.4 queda en 10, de 10.5 a 11.4 queda en 11 (el .5 sube). Se puede cambiar en cualquier momento: el HC aplicado de todas las unidades se recalcula solo y los scores no se tocan. Con 0% se pueden usar las ventajas manuales.</div>
           </Card>
+          {esBestBall(torneo) && <TablaVentajasBB torneo={torneo} abierta0 />}
           <PremiosPosicionEditor torneo={torneo} torneoId={torneoId} subirImagen={subirImagen} uploadState={uploadState} />
           <Card>
             <SLabel>Ventajas manuales por jugador o equipo</SLabel>
