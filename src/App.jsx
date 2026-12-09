@@ -1575,43 +1575,50 @@ function TarjetaBestBall({ torneo, todas }) {
 
 // Consulta de Best Ball: por pareja, el score real de cada jugador, los golpes que recibe y el neto,
 // marcando cuál contó en cada hoyo. Sirve para cualquier aclaración.
-function TarjetaBestBallDetalle({ torneo, todas }) {
+function TarjetaBestBallDetalle({ torneo, todas, big, onCycleComplete }) {
   const [abierta, setAbierta] = useState(null);
+  // Pantalla completa: se ven 5 equipos a la vez y se cambia de página solo (como Posiciones y la Tarjeta).
+  const PAGE_SIZE = 5;
+  const filasAll = torneo && torneo._bb ? leaderboard(torneo) : [];
+  const totalPages = big ? Math.max(1, Math.ceil(filasAll.length / PAGE_SIZE)) : 1;
+  const { page, phase } = usePagedTransition(big, totalPages, PANTALLA_MS, 420, onCycleComplete);
   if (!torneo || !torneo._bb) return null;
   const pares = torneo.pares;
-  const filas = leaderboard(torneo);
-  const celda = { textAlign:"center", padding:"4px 3px", minWidth:30, fontSize:12 };
+  const startIdx = big ? page * PAGE_SIZE : 0;
+  const filas = big ? filasAll.slice(startIdx, startIdx + PAGE_SIZE) : filasAll;
+  const celda = { textAlign:"center", padding:big ? "6px 3px" : "4px 3px", minWidth:big ? 0 : 30, fontSize:big ? 19 : 12 };
   return (
-    <Card>
-      <SLabel><ClipboardList size={14}/> Best Ball · detalle por jugador</SLabel>
-      <div style={{ fontSize:11, color:D.textSub, marginBottom:8 }}>{todas ? "Score real de cada jugador, de la primera pareja a la última. " : "Toca una pareja para ver el score real de cada jugador. "}El número chico dorado es el neto (score − golpes recibidos); el fondo dorado marca el que contó para la pareja en ese hoyo.</div>
+    <Card tv={big} style={big ? { padding:24 } : {}}>
+      <SLabel style={big ? { fontSize:16 } : {}}><ClipboardList size={14}/> Best Ball · detalle por jugador{big && totalPages > 1 ? <span style={{ fontWeight:400, textTransform:"none", letterSpacing:0 }}> · Equipos {startIdx + 1}–{Math.min(startIdx + PAGE_SIZE, filasAll.length)} de {filasAll.length}</span> : null}</SLabel>
+      <div key={page} className={big ? (phase === "leaving" ? "h19-page-leave" : "h19-page-rise") : undefined}>
+      {!big && <div style={{ fontSize:11, color:D.textSub, marginBottom:8 }}>{todas ? "Score real de cada jugador, de la primera pareja a la última. " : "Toca una pareja para ver el score real de cada jugador. "}El número chico dorado es el neto (score − golpes recibidos); el fondo dorado marca el que contó para la pareja en ese hoyo.</div>}
       {filas.map((row, idx) => {
         const u = torneo.unidades[row.id];
         const open = todas || abierta === row.id;
         return (
           <div key={row.id} style={{ borderTop:`1px solid ${D.border}` }}>
             <div onClick={() => !todas && setAbierta(open ? null : row.id)} style={{ display:"flex", alignItems:"center", gap:8, padding:"9px 0", cursor:"pointer" }}>
-              <div style={{ width:22, fontSize:13, fontWeight:900, color:D.textSub }}>{idx+1}</div>
+              <div style={{ width:big ? 34 : 22, fontSize:big ? 22 : 13, fontWeight:900, color:D.textSub }}>{startIdx + idx + 1}</div>
               <div style={{ flex:1, minWidth:0 }}>
-                <div style={{ fontSize:13, fontWeight:700 }}>{row.nombre}</div>
-                <div style={{ fontSize:10, color:D.textSub }}>{(u.jugadores||[]).map(j => `${j.name} (HC ${j.hc ?? 0})`).join(" · ")}</div>
+                <div style={{ fontSize:big ? 22 : 13, fontWeight:700 }}>{row.nombre}</div>
+                <div style={{ fontSize:big ? 14 : 10, color:D.textSub }}>{(u.jugadores||[]).map(j => `${j.name} (HC ${j.hc ?? 0})`).join(" · ")}</div>
               </div>
               <div style={{ textAlign:"right" }}>
-                <div style={{ fontSize:15, fontWeight:900, color:colorVsPar(row.vsParHc) }}>{fmtVsPar(row.vsParHc)}</div>
-                <div style={{ fontSize:10, color:D.textSub }}>neto {row.neto}</div>
+                <div style={{ fontSize:big ? 26 : 15, fontWeight:900, color:colorVsPar(row.vsParHc) }}>{fmtVsPar(row.vsParHc)}</div>
+                <div style={{ fontSize:big ? 14 : 10, color:D.textSub }}>neto {row.neto}</div>
               </div>
-              <ChevronRight size={16} color={D.textSub} style={{ transform: open ? "rotate(90deg)" : "none", transition:"transform .15s" }} />
+              {!todas && <ChevronRight size={16} color={D.textSub} style={{ transform: open ? "rotate(90deg)" : "none", transition:"transform .15s" }} />}
             </div>
             {open && (
-              <div style={{ overflowX:"auto", paddingBottom:10 }}>
-                <table style={{ borderCollapse:"collapse", width:"100%", minWidth: pares.length*32 + 120 }}>
+              <div style={{ overflowX:big ? "hidden" : "auto", paddingBottom:10 }}>
+                <table style={{ borderCollapse:"collapse", width:"100%", minWidth: big ? 0 : pares.length*32 + 120 }}>
                   <thead>
-                    <tr style={{ color:D.textSub, fontSize:10 }}>
+                    <tr style={{ color:D.textSub, fontSize:big ? 14 : 10 }}>
                       <th style={{ textAlign:"left", padding:"3px 4px", fontWeight:600 }}>Hoyo</th>
                       {pares.map((_, h) => <th key={h} style={{ ...celda, fontWeight:700 }}>{h+1}</th>)}
                       <th style={{ ...celda, fontWeight:700 }}>Tot</th>
                     </tr>
-                    <tr style={{ color:D.textSub, fontSize:10 }}>
+                    <tr style={{ color:D.textSub, fontSize:big ? 14 : 10 }}>
                       <td style={{ padding:"2px 4px" }}>Par</td>
                       {pares.map((p, h) => <td key={h} style={celda}>{p}</td>)}
                       <td style={celda}>{pares.reduce((a,b)=>a+b,0)}</td>
@@ -1623,7 +1630,7 @@ function TarjetaBestBallDetalle({ torneo, todas }) {
                       let totBruto = 0, totNeto = 0;
                       return (
                         <tr key={j.id} style={{ borderTop:`1px solid ${D.border}` }}>
-                          <td style={{ padding:"4px", fontSize:11, fontWeight:700, whiteSpace:"nowrap" }}>{j.name.split(" ")[0]}<div style={{ fontSize:9, color:D.textSub, fontWeight:400 }}>{g.reduce((a,b)=>a+b,0)} golpes</div></td>
+                          <td style={{ padding:"4px", fontSize:big ? 17 : 11, fontWeight:700, whiteSpace:"nowrap" }}>{j.name.split(" ")[0]}<div style={{ fontSize:big ? 12 : 9, color:D.textSub, fontWeight:400 }}>{g.reduce((a,b)=>a+b,0)} golpes</div></td>
                           {pares.map((_, h) => {
                             const v = u.scoresJugadores?.[j.id]?.[h];
                             const tiene = v !== undefined && v !== null;
@@ -1633,16 +1640,16 @@ function TarjetaBestBallDetalle({ torneo, todas }) {
                             return (
                               <td key={h} style={{ ...celda, background: cuenta ? D.goldDim : "transparent", borderRadius:6 }}>
                                 <div style={{ fontWeight:800 }}>{tiene ? v : "·"}</div>
-                                {tiene && g[h] > 0 && <div style={{ fontSize:9, color:D.gold, fontWeight:700 }}>{neto}</div>}
+                                {tiene && g[h] > 0 && <div style={{ fontSize:big ? 13 : 9, color:D.gold, fontWeight:700 }}>{neto}</div>}
                               </td>
                             );
                           })}
-                          <td style={{ ...celda, fontWeight:800 }}><div>{totBruto || "·"}</div><div style={{ fontSize:9, color:D.gold }}>{totBruto ? totNeto : ""}</div></td>
+                          <td style={{ ...celda, fontWeight:800 }}><div>{totBruto || "·"}</div><div style={{ fontSize:big ? 13 : 9, color:D.gold }}>{totBruto ? totNeto : ""}</div></td>
                         </tr>
                       );
                     })}
                     <tr style={{ borderTop:`2px solid ${D.border}`, background:D.goldDim }}>
-                      <td style={{ padding:"4px", fontSize:11, fontWeight:900, color:D.gold, whiteSpace:"nowrap" }}>Mejor neto</td>
+                      <td style={{ padding:"4px", fontSize:big ? 16 : 11, fontWeight:900, color:D.gold, whiteSpace:"nowrap" }}>Mejor neto</td>
                       {pares.map((_, h) => <td key={h} style={{ ...celda, fontWeight:900, color:D.gold }}>{u.scores?.[h] ?? "·"}</td>)}
                       <td style={{ ...celda, fontWeight:900, color:D.gold }}>{row.neto}</td>
                     </tr>
@@ -1653,6 +1660,12 @@ function TarjetaBestBallDetalle({ torneo, todas }) {
           </div>
         );
       })}
+      </div>
+      {big && totalPages > 1 && (
+        <div style={{ display:"flex", justifyContent:"center", gap:8, marginTop:14 }}>
+          {Array.from({ length:totalPages }).map((_, i) => <div key={i} style={{ width:i === page ? 18 : 7, height:7, borderRadius:4, background:i === page ? D.gold : D.border, transition:"all 300ms ease" }} />)}
+        </div>
+      )}
     </Card>
   );
 }
@@ -2263,7 +2276,7 @@ function SpectatorTorneoView({ torneoId, vistaInicial = "todo", onExit }) {
             ) : vista === "apuestas" ? (
               <ApuestasEnVivo torneo={torneo} big={tvMode} />
             ) : vista === "bestball" ? (
-              <TarjetaBestBall torneo={torneo} todas />
+              <TarjetaBestBallDetalle torneo={torneo} todas big={tvMode} />
             ) : (
               <div style={{ display:"flex", flexDirection:"column", gap:16 }}>
                 {vista !== "tarjeta" && <TablaPosiciones torneo={torneo} big={tvMode} />}
